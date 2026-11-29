@@ -66,7 +66,7 @@ class RetrievalTransformer(nn.Module):
 
 class RetrievalAutoencoderTransformer(nn.Module):
 
-	def __init__(self, model, custom_decoder=None, embed_comparison=256, pad_token_id=1, padding_side='right', ngram_size=7):
+	def __init__(self, model, custom_decoder=None, embed_comparison=256, pad_ngram=False, pad_token_id=1, padding_side='right', ngram_size=7):
 
 		super().__init__()
 		if not isinstance(model.encoder, LlamaModel):
@@ -91,6 +91,7 @@ class RetrievalAutoencoderTransformer(nn.Module):
 		self.retrieval_head = nn.Linear(dim, 1, bias=True)
 		self.cel = torch.nn.CrossEntropyLoss()
 		self.embed_comparison = embed_comparison
+		self.pad_ngram=pad_ngram
 
 	def select_ngram(self, input_ids):
 		# expects inputs to be of shape [b, t]
@@ -106,14 +107,15 @@ class RetrievalAutoencoderTransformer(nn.Module):
 		all_indices, all_ngrams = [], []
 		for n in range(n_microbatches):
 			matching_index, sample_ngram = self.select_ngram(input_ids[n*self.embed_comparison:n*self.embed_comparison+self.embed_comparison, :])
-			pad_ngram = (torch.ones(input_ids.shape[1] - self.ngram_size) * self.pad_token_id).to(torch.long).to(input_ids.device)
+			if self.pad_ngram:
+				pad_ngram = (torch.ones(input_ids.shape[1] - self.ngram_size) * self.pad_token_id).to(torch.long).to(input_ids.device)
 
-			if self.padding_side == 'right':
-				sample_ngram = torch.cat((sample_ngram, pad_ngram), dim=0)
-				attention_ngram = torch.cat((torch.ones(self.ngram_size, dtype=torch.long), torch.zeros(input_ids.shape[1] - self.ngram_size, dtype=torch.long)), dim=0).to(input_ids.device)
-			elif self.padding_side == 'left':
-				sample_ngram = torch.cat((pad_ngram, sample_ngram), dim=0)
-				attention_ngram = torch.cat((torch.zeros(input_ids.shape[1] - self.ngram_size, dtype=torch.long), torch.ones(self.ngram_size, dtype=torch.long)), dim=0).to(input_ids.device)
+				if self.padding_side == 'right':
+					sample_ngram = torch.cat((sample_ngram, pad_ngram), dim=0)
+					attention_ngram = torch.cat((torch.ones(self.ngram_size, dtype=torch.long), torch.zeros(input_ids.shape[1] - self.ngram_size, dtype=torch.long)), dim=0).to(input_ids.device)
+				elif self.padding_side == 'left':
+					sample_ngram = torch.cat((pad_ngram, sample_ngram), dim=0)
+					attention_ngram = torch.cat((torch.zeros(input_ids.shape[1] - self.ngram_size, dtype=torch.long), torch.ones(self.ngram_size, dtype=torch.long)), dim=0).to(input_ids.device)
 
 			#sample_ngram_embedding = self.encoder(sample_ngram.unsqueeze(0))[0, -1, :]
 			#embeddings[n*self.embed_comparison] = sample_ngram_embedding # zeroth batch element is the query phrase
@@ -243,6 +245,9 @@ if __name__ == '__main__':
 
 	train_dataset = train_dataset.cast_column("embeddings", Sequence(Value("float32"), length=512))	
 	train_dataset = train_dataset.with_format("torch", columns=["embeddings", "input_ids"], output_all_columns=False)
+
+	test_dataset = test_dataset.cast_column("embeddings", Sequence(Value("float32"), length=512))	
+	test_dataset = test_dataset.with_format("torch", columns=["embeddings", "input_ids"], output_all_columns=False)
 
 	tokenizer.pad_token = tokenizer.eos_token
 	pad_token = int(tokenizer.encode(tokenizer.pad_token)[-1])

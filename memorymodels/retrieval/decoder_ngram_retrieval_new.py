@@ -66,7 +66,7 @@ class RetrievalTransformer(nn.Module):
 
 class RetrievalAutoencoderTransformer(nn.Module):
 
-	def __init__(self, model, custom_decoder=None, embed_comparison=256, pad_token_id=1, padding_side='right', ngram_size=7):
+	def __init__(self, model, custom_decoder=None, embed_comparison=256,pad_ngram=False, pad_token_id=1, padding_side='right', ngram_size=7):
 
 		super().__init__()
 		if not isinstance(model.encoder, LlamaModel):
@@ -90,7 +90,8 @@ class RetrievalAutoencoderTransformer(nn.Module):
 		self.padding_side = padding_side
 		self.retrieval_head = nn.Linear(dim, 1, bias=True)
 		self.cel = torch.nn.CrossEntropyLoss()
-		self.embed_comparison = embed_comparison
+		self.embed_comparison = embed_comparison,
+		self.pad_ngram=pad_ngram
 
 	def select_ngram(self, input_ids):
 		# expects inputs to be of shape [b, t]
@@ -106,14 +107,14 @@ class RetrievalAutoencoderTransformer(nn.Module):
 		all_indices, all_ngrams = [], []
 		for n in range(n_microbatches):
 			matching_index, sample_ngram = self.select_ngram(input_ids[n*self.embed_comparison:n*self.embed_comparison+self.embed_comparison, :])
-			pad_ngram = (torch.ones(input_ids.shape[1] - self.ngram_size) * self.pad_token_id).to(torch.long).to(input_ids.device)
-
-			if self.padding_side == 'right':
-				sample_ngram = torch.cat((sample_ngram, pad_ngram), dim=0)
-				attention_ngram = torch.cat((torch.ones(self.ngram_size, dtype=torch.long), torch.zeros(input_ids.shape[1] - self.ngram_size, dtype=torch.long)), dim=0).to(input_ids.device)
-			elif self.padding_side == 'left':
-				sample_ngram = torch.cat((pad_ngram, sample_ngram), dim=0)
-				attention_ngram = torch.cat((torch.zeros(input_ids.shape[1] - self.ngram_size, dtype=torch.long), torch.ones(self.ngram_size, dtype=torch.long)), dim=0).to(input_ids.device)
+			if self.pad_ngram:
+				pad_ngram = (torch.ones(input_ids.shape[1] - self.ngram_size) * self.pad_token_id).to(torch.long).to(input_ids.device)
+				if self.padding_side == 'right':
+					sample_ngram = torch.cat((sample_ngram, pad_ngram), dim=0)
+					attention_ngram = torch.cat((torch.ones(self.ngram_size, dtype=torch.long), torch.zeros(input_ids.shape[1] - self.ngram_size, dtype=torch.long)), dim=0).to(input_ids.device)
+				elif self.padding_side == 'left':
+					sample_ngram = torch.cat((pad_ngram, sample_ngram), dim=0)
+					attention_ngram = torch.cat((torch.zeros(input_ids.shape[1] - self.ngram_size, dtype=torch.long), torch.ones(self.ngram_size, dtype=torch.long)), dim=0).to(input_ids.device)
 
 			#sample_ngram_embedding = self.encoder(sample_ngram.unsqueeze(0))[0, -1, :]
 			#embeddings[n*self.embed_comparison] = sample_ngram_embedding # zeroth batch element is the query phrase
@@ -154,12 +155,13 @@ def half_data(example):
 @torch.no_grad()
 def embed_data(example):
 	x = torch.tensor(example['input_ids']).to(rank)
-	#print (x.device, next(autoencoder.parameters()).device)
 	if isinstance(autoencoder.encoder, AbbreviatedModel):
 		x = autoencoder.wte(x)
 		x = autoencoder.encoder(x).to('cpu')
 	else:
 		x = autoencoder.encoder(x).last_hidden_state.to('cpu')
+	#print (x.dtype)
+	x = x.numpy().astype("float32")
 	# x has shape [b, t, e]
 	example['embeddings'] = x[:, -1, :]
 	return example
@@ -185,7 +187,7 @@ if __name__ == '__main__':
 	n_layers = 8
 	n_heads = 4
 	n_context = tokenized_length
-	ngram = 4
+	ngram = 7
 
 	vocab_size = len(tokenizer)
 	llama_config_kwargs = {
@@ -198,7 +200,7 @@ if __name__ == '__main__':
 	print (llama_config_kwargs)
 	# Initializing a LLaMA model
 	configuration = LlamaConfig(**llama_config_kwargs)
-	embed_comparison = 32
+	embed_comparison = 128
 
 	# loads a pretrained (on FineWeb) CLM model
 	#model = LlamaForCausalLM(configuration)
@@ -237,8 +239,14 @@ if __name__ == '__main__':
 	rank = int(os.environ["RANK"])
 	world_size = int(os.environ["WORLD_SIZE"])
 	autoencoder = torch.compile(autoencoder).to(rank)
-	train_dataset = load_from_disk(train_path).take(100000).map(half_data, batched=False, num_proc=16).map(embed_data, batched=True, batch_size=256) # 1000000
-	test_dataset = load_from_disk(test_path).take(20000).map(half_data, batched=False, num_proc=16).map(embed_data, batched=True, batch_size=256)
+	train_dataset = load_from_disk(train_path).take(1000000).map(half_data, batched=False, num_proc=16).map(embed_data, batched=True, batch_size=256) # 1000000
+	test_dataset = load_from_disk(test_path).take(50000).map(half_data, batched=False, num_proc=16).map(embed_data, batched=True, batch_size=256)
+
+	train_dataset = train_dataset.cast_column("embeddings", Sequence(Value("float32"), length=512))	
+	train_dataset = train_dataset.with_format("torch", columns=["embeddings", "input_ids"], output_all_columns=False)
+
+	test_dataset = test_dataset.cast_column("embeddings", Sequence(Value("float32"), length=512))	
+	test_dataset = test_dataset.with_format("torch", columns=["embeddings", "input_ids"], output_all_columns=False)
 	
 	tokenizer.pad_token = tokenizer.eos_token
 	pad_token = int(tokenizer.encode(tokenizer.pad_token)[-1])
@@ -252,7 +260,7 @@ if __name__ == '__main__':
 		n_devices = torch.cuda.device_count()
 
 	# descriptive name for output
-	output_dir = f'{checkpoint_root}/fineweb_pretrainedauto_{ngram}gram_decoder_e32\
+	output_dir = f'{checkpoint_root}/fineweb_pretrainedauto_{ngram}gram_decoder_e128\
 _{dim}\
 _n{n_layers}\
 _c{tokenized_length}_b{batch_size}x{n_devices}'
@@ -275,7 +283,11 @@ _c{tokenized_length}_b{batch_size}x{n_devices}'
 		save_safetensors=True,
 		max_steps=200000,
 		torch_compile=True,
-        report_to='none'
+        report_to='none',
+        dataloader_num_workers=4,
+		dataloader_pin_memory=True,
+		dataloader_prefetch_factor=4,
+		dataloader_persistent_workers=True
 	)
 
 	trainer = transformers.Trainer(
@@ -292,4 +304,4 @@ _c{tokenized_length}_b{batch_size}x{n_devices}'
 		os.mkdir(output_dir)
 	shutil.copy(code_path, output_dir)
 
-	trainer.train(output_dir + '/checkpoint-160000')
+	trainer.train()

@@ -12,7 +12,7 @@ import os
 from dotenv import load_dotenv
 import warnings
 import datasets
-from datasets import load_from_disk
+from datasets import load_from_disk, Features, Sequence, Value
 import shutil
 from transformer_autoencoder import UnrolledAutoencodingTransformer, AbbreviatedModel
 
@@ -99,7 +99,7 @@ class RetrievalAutoencoderTransformer(nn.Module):
 		sample_ngram = input_ids[sample_index, ngram_index: ngram_index + self.ngram_size]
 		return sample_index, sample_ngram
 
-	def forward(self, input_ids, attention_mask, embeddings, labels=None, **kwargs):
+	def forward(self, input_ids, attention_mask, embeddings=None, labels=None, **kwargs):
 		if input_ids.dim() > 2:
 			input_ids = input_ids.squeeze(0) # p b t -> b t
 		n_microbatches = input_ids.shape[0] // self.embed_comparison
@@ -159,6 +159,8 @@ def embed_data(example):
 		x = autoencoder.encoder(x).to('cpu')
 	else:
 		x = autoencoder.encoder(x).last_hidden_state.to('cpu')
+	#print (x.dtype)
+	x = x.numpy().astype("float32")
 	# x has shape [b, t, e]
 	example['embeddings'] = x[:, -1, :]
 	return example
@@ -184,7 +186,7 @@ if __name__ == '__main__':
 	n_layers = 16
 	n_heads = 4
 	n_context = tokenized_length
-	ngram = 4
+	ngram = 7
 
 	vocab_size = len(tokenizer)
 	llama_config_kwargs = {
@@ -197,7 +199,7 @@ if __name__ == '__main__':
 	print (llama_config_kwargs)
 	# Initializing a LLaMA model
 	configuration = LlamaConfig(**llama_config_kwargs)
-	embed_comparison = 32
+	embed_comparison = 128
 
 	# loads a pretrained (on FineWeb) CLM model
 	model = LlamaForCausalLM(configuration)
@@ -237,8 +239,11 @@ if __name__ == '__main__':
 	world_size = int(os.environ["WORLD_SIZE"])
 	autoencoder = torch.compile(autoencoder).to(rank)
 	train_dataset = load_from_disk(train_path).take(1000000).map(half_data, batched=False, num_proc=16).map(embed_data, batched=True, batch_size=256) # 1000000
-	test_dataset = load_from_disk(test_path).take(20000).map(half_data, batched=False, num_proc=16).map(embed_data, batched=True, batch_size=256)
-	
+	test_dataset = load_from_disk(test_path).take(50000).map(half_data, batched=False, num_proc=16).map(embed_data, batched=True, batch_size=256)
+
+	train_dataset = train_dataset.cast_column("embeddings", Sequence(Value("float32"), length=512))	
+	train_dataset = train_dataset.with_format("torch", columns=["embeddings", "input_ids"], output_all_columns=False)
+
 	tokenizer.pad_token = tokenizer.eos_token
 	pad_token = int(tokenizer.encode(tokenizer.pad_token)[-1])
 
@@ -251,7 +256,7 @@ if __name__ == '__main__':
 		n_devices = torch.cuda.device_count()
 
 	# descriptive name for output
-	output_dir = f'{checkpoint_root}/fineweb_pretrainedclm_{ngram}gram_decoder_e32\
+	output_dir = f'{checkpoint_root}/fineweb_pretrainedclm_{ngram}gram_decoder_e128\
 _{dim}\
 _n{n_layers}\
 _c{tokenized_length}_b{batch_size}x{n_devices}'
@@ -262,7 +267,7 @@ _c{tokenized_length}_b{batch_size}x{n_devices}'
 		per_device_eval_batch_size=total_sample_size,
 		gradient_accumulation_steps=1,
 		warmup_steps=500,
-		eval_steps=10,
+		eval_steps=2000,
 		save_steps=10000,
 		logging_steps=500,
 		learning_rate=1e-4,
@@ -274,7 +279,11 @@ _c{tokenized_length}_b{batch_size}x{n_devices}'
 		save_safetensors=True,
 		max_steps=200000,
 		torch_compile=True,
-        report_to='none'
+		report_to='none',
+		dataloader_num_workers=4,
+		dataloader_pin_memory=True,
+		dataloader_prefetch_factor=4,
+		dataloader_persistent_workers=True
 	)
 
 	trainer = transformers.Trainer(
@@ -292,3 +301,4 @@ _c{tokenized_length}_b{batch_size}x{n_devices}'
 	shutil.copy(code_path, output_dir)
 
 	trainer.train()
+

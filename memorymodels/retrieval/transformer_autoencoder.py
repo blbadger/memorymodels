@@ -82,8 +82,8 @@ class AbbreviatedModel(nn.Module):
 
         def forward(self, input_ids: torch.Tensor, **attention_mask: torch.Tensor):
                 # 'input_ids' is actually a float tensor, post-wte transformation
-                x = input_ids.to(device)
-                position_ids = self.position_ids.repeat(input_ids.shape[0], 1).to(device)
+                x = input_ids
+                position_ids = self.position_ids.repeat(input_ids.shape[0], 1).to(x.device)
                 position_embeddings = self.model.rotary_emb(x, position_ids)
                 for i in range(self.depth):
                         x = self.model.layers[i](x, position_ids=position_ids, position_embeddings=position_embeddings)[0]

@@ -15,6 +15,8 @@ import datasets
 from datasets import load_from_disk, Features, Sequence, Value
 import shutil
 from transformer_autoencoder import UnrolledAutoencodingTransformer, AbbreviatedModel
+from torch.utils.data import DataLoader, BatchSampler, RandomSampler
+from torch.utils.data import Sampler
 
 class RetrievalTransformer(nn.Module):
 
@@ -290,7 +292,48 @@ _c{tokenized_length}_b{batch_size}x{n_devices}'
 		dataloader_persistent_workers=True
 	)
 
-	trainer = transformers.Trainer(
+	class RepeatSampler(Sampler):
+	    """Yields the base sampler's indices n_repeats times."""
+	    def __init__(self, base, n_repeats):
+	        self.base, self.n = base, n_repeats
+	    def __iter__(self):
+	        for _ in range(self.n):
+	            yield from self.base
+	    def __len__(self):
+	        return len(self.base) * self.n
+
+	class BatchedTrainer(Trainer):
+	    def get_train_dataloader(self):
+	        ds = self.train_dataset
+	        sampler = DistributedSampler(
+	            ds, num_replicas=self.args.world_size, rank=self.args.process_index,
+	            shuffle=True, seed=self.args.seed,
+	        )
+	        return DataLoader(
+	            ds,
+	            sampler=BatchSampler(sampler, self.args.per_device_train_batch_size, drop_last=True),
+	            batch_size=None,
+	            num_workers=self.args.dataloader_num_workers,
+	            pin_memory=self.args.dataloader_pin_memory,
+	            prefetch_factor=self.args.dataloader_prefetch_factor,
+	            persistent_workers=self.args.dataloader_persistent_workers,
+	        )
+	    def get_eval_dataloader(self, eval_dataset=None):
+		    ds = eval_dataset if eval_dataset is not None else self.eval_dataset
+		    base = DistributedSampler(ds, num_replicas=self.args.world_size,
+		                              rank=self.args.process_index, shuffle=False)
+		    sampler = RepeatSampler(base, n_repeats=50)
+		    return DataLoader(
+		        ds,
+		        sampler=BatchSampler(sampler, self.args.per_device_eval_batch_size, drop_last=False),
+		        batch_size=None,
+		        num_workers=self.args.dataloader_num_workers,
+		        pin_memory=self.args.dataloader_pin_memory,
+		        persistent_workers=True,
+		        prefetch_factor=self.args.dataloader_prefetch_factor,
+		    )
+
+	trainer = transformers.BatchedTrainer(
 		model=model,
 		train_dataset=train_dataset,
 		eval_dataset=test_dataset,

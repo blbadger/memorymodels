@@ -12,7 +12,7 @@ import os
 from dotenv import load_dotenv
 import warnings
 import datasets
-from datasets import load_from_disk
+from datasets import load_from_disk, Features, Sequence, Value
 import shutil
 from transformer_autoencoder import UnrolledAutoencodingTransformer, AbbreviatedModel
 
@@ -66,7 +66,7 @@ class RetrievalTransformer(nn.Module):
 
 class RetrievalAutoencoderTransformer(nn.Module):
 
-	def __init__(self, model, custom_decoder=None, embed_comparison=256,pad_ngram=False, pad_token_id=1, padding_side='right', ngram_size=7):
+	def __init__(self, model, custom_decoder=None, embed_comparison=256, pad_ngram=True, pad_token_id=1, padding_side='right', ngram_size=7):
 
 		super().__init__()
 		if not isinstance(model.encoder, LlamaModel):
@@ -90,7 +90,7 @@ class RetrievalAutoencoderTransformer(nn.Module):
 		self.padding_side = padding_side
 		self.retrieval_head = nn.Linear(dim, 1, bias=True)
 		self.cel = torch.nn.CrossEntropyLoss()
-		self.embed_comparison = embed_comparison,
+		self.embed_comparison = embed_comparison
 		self.pad_ngram=pad_ngram
 
 	def select_ngram(self, input_ids):
@@ -233,7 +233,7 @@ if __name__ == '__main__':
 	load_model(autoencoder, '/home/bbadger/Desktop/fineweb_autoencoding_transformer_512c1_d512_n8_c256_b32x4/checkpoint-200000/model.safetensors')
 	decoder = LlamaModel(configuration)
 
-	model = RetrievalAutoencoderTransformer(autoencoder, custom_decoder=decoder, ngram_size=ngram, embed_comparison=embed_comparison, padding_side='right', pad_token_id=tokenizer.pad_token_id).to(device)
+	model = RetrievalAutoencoderTransformer(autoencoder, custom_decoder=decoder, ngram_size=ngram, embed_comparison=embed_comparison, padding_side='left', pad_token_id=tokenizer.pad_token_id).to(device)
 
 	datasets.config.IN_MEMORY_MAX_SIZE = 20 * 1024**3
 	rank = int(os.environ["RANK"])

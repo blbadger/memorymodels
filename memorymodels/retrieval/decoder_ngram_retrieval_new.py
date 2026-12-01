@@ -4,7 +4,7 @@ import transformers
 from transformers import LlamaConfig, LlamaForCausalLM, LlamaModel, AutoTokenizer
 import torch.nn as nn
 import torch.nn.functional as F
-from transformers import AutoTokenizer
+from transformers import AutoTokenizer, Trainer
 from safetensors.torch import load_model, safe_open
 import random
 import threading
@@ -16,7 +16,7 @@ from datasets import load_from_disk, Features, Sequence, Value
 import shutil
 from transformer_autoencoder import UnrolledAutoencodingTransformer, AbbreviatedModel
 from torch.utils.data import DataLoader, BatchSampler, RandomSampler
-from torch.utils.data import Sampler
+from torch.utils.data import Sampler, DistributedSampler
 
 class RetrievalTransformer(nn.Module):
 
@@ -102,7 +102,7 @@ class RetrievalAutoencoderTransformer(nn.Module):
 		sample_ngram = input_ids[sample_index, ngram_index: ngram_index + self.ngram_size]
 		return sample_index, sample_ngram
 
-	def forward(self, input_ids, attention_mask, embeddings=None, labels=None, **kwargs):
+	def forward(self, input_ids, attention_mask=None, embeddings=None, labels=None, **kwargs):
 		if input_ids.dim() > 2:
 			input_ids = input_ids.squeeze(0) # p b t -> b t
 		n_microbatches = input_ids.shape[0] // self.embed_comparison
@@ -237,7 +237,7 @@ if __name__ == '__main__':
 
 	model = RetrievalAutoencoderTransformer(autoencoder, custom_decoder=decoder, ngram_size=ngram, embed_comparison=embed_comparison, padding_side='left', pad_token_id=tokenizer.pad_token_id).to(device)
 
-	datasets.config.IN_MEMORY_MAX_SIZE = 20 * 1024**3
+	datasets.config.IN_MEMORY_MAX_SIZE = 10 * 1024**3
 	rank = int(os.environ["RANK"])
 	world_size = int(os.environ["WORLD_SIZE"])
 	autoencoder = torch.compile(autoencoder).to(rank)
@@ -333,7 +333,7 @@ _c{tokenized_length}_b{batch_size}x{n_devices}'
 		        prefetch_factor=self.args.dataloader_prefetch_factor,
 		    )
 
-	trainer = transformers.BatchedTrainer(
+	trainer =BatchedTrainer(
 		model=model,
 		train_dataset=train_dataset,
 		eval_dataset=test_dataset,

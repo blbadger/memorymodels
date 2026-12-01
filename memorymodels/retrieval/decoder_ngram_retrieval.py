@@ -4,7 +4,7 @@ import transformers
 from transformers import LlamaConfig, LlamaForCausalLM, LlamaModel, AutoTokenizer
 import torch.nn as nn
 import torch.nn.functional as F
-from transformers import AutoTokenizer
+from transformers import AutoTokenizer, Trainer
 from safetensors.torch import load_model, safe_open
 import random
 import threading
@@ -16,7 +16,7 @@ from datasets import load_from_disk, Features, Sequence, Value
 import shutil
 from transformer_autoencoder import UnrolledAutoencodingTransformer, AbbreviatedModel
 from torch.utils.data import DataLoader, BatchSampler, RandomSampler
-from torch.utils.data import Sampler
+from torch.utils.data import Sampler, DistributedSampler
 
 
 class RetrievalTransformer(nn.Module):
@@ -46,7 +46,7 @@ class RetrievalTransformer(nn.Module):
 		sample_ngram = input_ids[sample_index, ngram_index: ngram_index + self.ngram_size]
 		return sample_index, sample_ngram
 
-	def forward(self, input_ids, attention_mask, embeddings, labels=None, **kwargs):
+	def forward(self, input_ids, attention_mask=None, embeddings=None, labels=None, **kwargs):
 		if input_ids.dim() > 2:
 			input_ids = input_ids.squeeze(0) # p b t -> b t
 		matching_index, sample_ngram = self.select_ngram(input_ids)
@@ -103,7 +103,7 @@ class RetrievalAutoencoderTransformer(nn.Module):
 		sample_ngram = input_ids[sample_index, ngram_index: ngram_index + self.ngram_size]
 		return sample_index, sample_ngram
 
-	def forward(self, input_ids, attention_mask, embeddings=None, labels=None, **kwargs):
+	def forward(self, input_ids, attention_mask=None, embeddings=None, labels=None, **kwargs):
 		if input_ids.dim() > 2:
 			input_ids = input_ids.squeeze(0) # p b t -> b t
 		n_microbatches = input_ids.shape[0] // self.embed_comparison
@@ -242,8 +242,8 @@ if __name__ == '__main__':
 	rank = int(os.environ["RANK"])
 	world_size = int(os.environ["WORLD_SIZE"])
 	autoencoder = torch.compile(autoencoder).to(rank)
-	train_dataset = load_from_disk(train_path).take(1000).map(half_data, batched=False, num_proc=16).map(embed_data, batched=True, batch_size=256) # 1000000
-	test_dataset = load_from_disk(test_path).take(5000).map(half_data, batched=False, num_proc=16).map(embed_data, batched=True, batch_size=256)
+	train_dataset = load_from_disk(train_path).take(1000000).map(half_data, batched=False, num_proc=16).map(embed_data, batched=True, batch_size=256) # 1000000
+	test_dataset = load_from_disk(test_path).take(50000).map(half_data, batched=False, num_proc=16).map(embed_data, batched=True, batch_size=256)
 
 	train_dataset = train_dataset.cast_column("embeddings", Sequence(Value("float32"), length=512))	
 	train_dataset = train_dataset.with_format("torch", columns=["embeddings", "input_ids"], output_all_columns=False)
@@ -286,8 +286,8 @@ _c{tokenized_length}_b{batch_size}x{n_devices}'
 		save_safetensors=True,
 		max_steps=200000,
 		torch_compile=True,
-        report_to='none',
-        dataloader_num_workers=4,
+                report_to='none',
+                dataloader_num_workers=4,
 		dataloader_pin_memory=True,
 		dataloader_prefetch_factor=4,
 		dataloader_persistent_workers=True
@@ -319,14 +319,14 @@ _c{tokenized_length}_b{batch_size}x{n_devices}'
 	            prefetch_factor=self.args.dataloader_prefetch_factor,
 	            persistent_workers=self.args.dataloader_persistent_workers,
 	        )
-	    def get_eval_dataloader(self, eval_dataset=None):
+	    def _get_eval_dataloader(self, eval_dataset=None):
 		    ds = eval_dataset if eval_dataset is not None else self.eval_dataset
 		    base = DistributedSampler(ds, num_replicas=self.args.world_size,
 		                              rank=self.args.process_index, shuffle=False)
 		    sampler = RepeatSampler(base, n_repeats=50)
 		    return DataLoader(
 		        ds,
-		        sampler=BatchSampler(sampler, self.args.per_device_eval_batch_size, drop_last=False),
+		        sampler=BatchSampler(sampler, self.args.per_device_eval_batch_size, drop_last=True),
 		        batch_size=None,
 		        num_workers=self.args.dataloader_num_workers,
 		        pin_memory=self.args.dataloader_pin_memory,
@@ -334,7 +334,7 @@ _c{tokenized_length}_b{batch_size}x{n_devices}'
 		        prefetch_factor=self.args.dataloader_prefetch_factor,
 		    )
 
-	trainer = transformers.BatchedTrainer(
+	trainer = BatchedTrainer(
 		model=model,
 		train_dataset=train_dataset,
 		eval_dataset=test_dataset,

@@ -347,4 +347,4 @@ _c{tokenized_length}_b{batch_size}x{n_devices}'
 		os.mkdir(output_dir)
 	shutil.copy(code_path, output_dir)
 
-	trainer.train()
+	trainer.train(output_dir + '/checkpoint-180000')

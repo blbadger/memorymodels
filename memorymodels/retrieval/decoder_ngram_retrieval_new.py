@@ -1,7 +1,7 @@
 import torch
 from einops import rearrange
 import transformers
-from transformers import LlamaConfig, LlamaForCausalLM, LlamaModel, AutoTokenizer
+from transformers import LlamaConfig, LlamaForCausalLM, LlamaModel, AutoTokenizer, BertConfig, BertModel
 import torch.nn as nn
 import torch.nn.functional as F
 from transformers import AutoTokenizer, Trainer
@@ -209,7 +209,7 @@ if __name__ == '__main__':
 	#load_model(model, f"{checkpoint_root}/fineweb_training/fineweb_llama_n16_h4_b32/checkpoint-200000/model.safetensors")
 	#encoder = model.model #LlamaModel object
 	#print (encoder)
-	decoder_layers = 16
+	decoder_layers = 8
 	decoder_config_kwargs = { 
                 'hidden_size':dim,
                 'intermediate_size': 4*dim,
@@ -217,7 +217,7 @@ if __name__ == '__main__':
                 'num_attention_heads': n_heads,
                 'vocab_size': vocab_size
         }
-	decoder_config = LlamaConfig(**decoder_config_kwargs)
+	decoder_config = LlamaModel(**decoder_config_kwargs)
 	#decoder_model = AbbreviatedModel(LlamaForCausalLM(configuration), tokenized_length=embed_comparison)
 	#autoencoder = UnrolledAutoencodingTransformer(vocab_size, dim, encoder, decoder_model, tokenized_length=tokenized_length, compression=1, freeze_encoder=False)
 	#model = RetrievalAutoencoderTransformer(autoencoder, custom_decoder=decoder_model, ngram_size=ngram, embed_comparison=embed_comparison, padding_side='right', pad_token_id=tokenizer.pad_token_id).to(device)
@@ -254,7 +254,7 @@ if __name__ == '__main__':
 	tokenizer.pad_token = tokenizer.eos_token
 	pad_token = int(tokenizer.encode(tokenizer.pad_token)[-1])
 
-	batch_size = 32
+	batch_size = 64
 	total_sample_size = batch_size * embed_comparison
 	n_devices = 4
 

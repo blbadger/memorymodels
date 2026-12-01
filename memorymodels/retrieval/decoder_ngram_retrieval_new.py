@@ -209,14 +209,15 @@ if __name__ == '__main__':
 	#load_model(model, f"{checkpoint_root}/fineweb_training/fineweb_llama_n16_h4_b32/checkpoint-200000/model.safetensors")
 	#encoder = model.model #LlamaModel object
 	#print (encoder)
+	decoder_layers = 16
 	decoder_config_kwargs = { 
                 'hidden_size':dim,
                 'intermediate_size': 4*dim,
-                'num_hidden_layers': n_layers//2,
+                'num_hidden_layers': decoder_layers,
                 'num_attention_heads': n_heads,
                 'vocab_size': vocab_size
         }
-	#decoder_config = LlamaConfig(**decoder_config_kwargs)
+	decoder_config = LlamaConfig(**decoder_config_kwargs)
 	#decoder_model = AbbreviatedModel(LlamaForCausalLM(configuration), tokenized_length=embed_comparison)
 	#autoencoder = UnrolledAutoencodingTransformer(vocab_size, dim, encoder, decoder_model, tokenized_length=tokenized_length, compression=1, freeze_encoder=False)
 	#model = RetrievalAutoencoderTransformer(autoencoder, custom_decoder=decoder_model, ngram_size=ngram, embed_comparison=embed_comparison, padding_side='right', pad_token_id=tokenizer.pad_token_id).to(device)
@@ -233,7 +234,7 @@ if __name__ == '__main__':
 	decoder_model = AbbreviatedModel(LlamaForCausalLM(configuration), tokenized_length=tokenized_length)
 	autoencoder = UnrolledAutoencodingTransformer(vocab_size, decoder_dim, encoder_model, decoder_model, tokenized_length=tokenized_length, compression=1, freeze_encoder=False).to(device)
 	load_model(autoencoder, '/home/bbadger/Desktop/fineweb_autoencoding_transformer_512c1_d512_n8_c256_b32x4/checkpoint-200000/model.safetensors')
-	decoder = LlamaModel(configuration)
+	decoder = LlamaModel(decoder_config)
 
 	model = RetrievalAutoencoderTransformer(autoencoder, custom_decoder=decoder, ngram_size=ngram, embed_comparison=embed_comparison, padding_side='left', pad_token_id=tokenizer.pad_token_id).to(device)
 
@@ -264,7 +265,7 @@ if __name__ == '__main__':
 	# descriptive name for output
 	output_dir = f'{checkpoint_root}/fineweb_pretrainedauto_{ngram}gram_decoder_e128\
 _{dim}\
-_n{n_layers}\
+_n{decoder_layers}\
 _c{tokenized_length}_b{batch_size}x{n_devices}'
 
 	training_arguments = transformers.TrainingArguments(
@@ -273,7 +274,7 @@ _c{tokenized_length}_b{batch_size}x{n_devices}'
 		per_device_eval_batch_size=total_sample_size,
 		gradient_accumulation_steps=1,
 		warmup_steps=500,
-		eval_steps=2000,
+		eval_steps=10000,
 		save_steps=10000,
 		logging_steps=500,
 		learning_rate=1e-4,
@@ -318,7 +319,7 @@ _c{tokenized_length}_b{batch_size}x{n_devices}'
 	            prefetch_factor=self.args.dataloader_prefetch_factor,
 	            persistent_workers=self.args.dataloader_persistent_workers,
 	        )
-	    def get_eval_dataloader(self, eval_dataset=None):
+	    def __get_eval_dataloader(self, eval_dataset=None):
 		    ds = eval_dataset if eval_dataset is not None else self.eval_dataset
 		    base = DistributedSampler(ds, num_replicas=self.args.world_size,
 		                              rank=self.args.process_index, shuffle=False)
@@ -347,4 +348,4 @@ _c{tokenized_length}_b{batch_size}x{n_devices}'
 		os.mkdir(output_dir)
 	shutil.copy(code_path, output_dir)
 
-	trainer.train(output_dir + '/checkpoint-180000')
+	trainer.train()

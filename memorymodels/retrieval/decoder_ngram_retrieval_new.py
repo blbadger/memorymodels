@@ -217,7 +217,7 @@ if __name__ == '__main__':
                 'num_attention_heads': n_heads,
                 'vocab_size': vocab_size
         }
-	decoder_config = LlamaModel(**decoder_config_kwargs)
+	decoder_config = LlamaConfig(**decoder_config_kwargs)
 	#decoder_model = AbbreviatedModel(LlamaForCausalLM(configuration), tokenized_length=embed_comparison)
 	#autoencoder = UnrolledAutoencodingTransformer(vocab_size, dim, encoder, decoder_model, tokenized_length=tokenized_length, compression=1, freeze_encoder=False)
 	#model = RetrievalAutoencoderTransformer(autoencoder, custom_decoder=decoder_model, ngram_size=ngram, embed_comparison=embed_comparison, padding_side='right', pad_token_id=tokenizer.pad_token_id).to(device)

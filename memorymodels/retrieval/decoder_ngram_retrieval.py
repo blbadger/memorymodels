@@ -254,7 +254,7 @@ if __name__ == '__main__':
 	tokenizer.pad_token = tokenizer.eos_token
 	pad_token = int(tokenizer.encode(tokenizer.pad_token)[-1])
 
-	batch_size = 32
+	batch_size = 64
 	total_sample_size = batch_size * embed_comparison
 	n_devices = 4
 
@@ -274,7 +274,7 @@ _c{tokenized_length}_b{batch_size}x{n_devices}'
 		per_device_eval_batch_size=total_sample_size,
 		gradient_accumulation_steps=1,
 		warmup_steps=500,
-		eval_steps=2000,
+		eval_steps=10000,
 		save_steps=10000,
 		logging_steps=500,
 		learning_rate=1e-4,
@@ -349,5 +349,5 @@ _c{tokenized_length}_b{batch_size}x{n_devices}'
 		os.mkdir(output_dir)
 	shutil.copy(code_path, output_dir)
 
-	trainer.train()
+	trainer.train(output_dir + 'checkpoint-150000')
 

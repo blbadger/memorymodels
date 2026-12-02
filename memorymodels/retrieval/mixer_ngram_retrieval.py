@@ -9,6 +9,27 @@ import numpy as np
 import random
 from safetensors.torch import safe_open
 from tqdm import tqdm
+
+import torch
+from einops import rearrange
+import transformers
+from transformers import LlamaConfig, LlamaForCausalLM, LlamaModel, AutoTokenizer, BertConfig, BertModel
+import torch.nn as nn
+import torch.nn.functional as F
+from transformers import AutoTokenizer, Trainer
+from safetensors.torch import load_model, safe_open
+import random
+import threading
+import os
+from dotenv import load_dotenv
+import warnings
+import datasets
+from datasets import load_from_disk, Features, Sequence, Value
+import shutil
+from .transformer_autoencoder import UnrolledAutoencodingTransformer, AbbreviatedModel
+from torch.utils.data import DataLoader, BatchSampler, RandomSampler
+from torch.utils.data import Sampler, DistributedSampler
+
 from ..mixer_autoencoder import AutoencodingMixer, MixerBlock
 
 
@@ -99,12 +120,13 @@ class RetrievalAutoencoderMixer(nn.Module):
 		super().__init__()
 		self.wte = model.wte
 
-		self.encoder = model.encoder
+		self.encoderblocks = model.encoderblocks
 		self.lm_head = model.lm_head
 		# freeze the encoder
-		for name, param in self.encoder.named_parameters():
+		for name, param in self.encoderblocks.named_parameters():
 			param.requires_grad = False
-
+		for name, param in self.wte.named_parameters():
+			param.requires_grad = False
 		# trainable decoder
 		if custom_decoder:
 			self.decoder = custom_decoder
@@ -146,7 +168,7 @@ class RetrievalAutoencoderMixer(nn.Module):
 
 		all_ngrams = torch.stack((all_ngrams), dim=0).to(input_ids.device)
 		if self.wte:
-			all_ngrams = self.wte(all_ngrams)
+			sample_embeddings = self.wte(all_ngrams)
 		for block in self.encoderblocks:
 			sample_embeddings = block(sample_embeddings) # shape [b t e]
 		sample_embeddings = sample_embeddings[:, -1, :] 
@@ -157,8 +179,8 @@ class RetrievalAutoencoderMixer(nn.Module):
 		# label reassignment
 		labels = torch.tensor(all_indices, dtype=torch.long).unsqueeze(1).to(input_ids.device)
 		for block in self.decoder.mixerblocks:
-			output = block(output)
-		output = self.retrieval_head(output)
+			embeddings = block(embeddings)
+		output = self.retrieval_head(embeddings)
 		if not self.training:
 			# top-1 retrieval accuracy metric
 			predicted_matches = torch.argmax(output, dim=1)
@@ -178,7 +200,10 @@ def half_data(example):
 @torch.no_grad()
 def embed_data(example):
 	x = torch.tensor(example['input_ids']).to(rank)
-	x = autoencoder.encoder(x).to('cpu')
+	x = autoencoder.wte(x)
+	for i in range(len(autoencoder.encoderblocks)):
+		x = autoencoder.encoderblocks[i](x)
+	x = x.to('cpu')
 	x = x.numpy().astype("float32")
 	# x has shape [b, t, e]
 	example['embeddings'] = x[:, -1, :]
@@ -202,20 +227,21 @@ if __name__ == '__main__':
 
 	tokenized_length = 256
 	dim = 512
-	n_layers = 8
-	n_heads = 4
+	n_layers = 16
+	n_heads = 0
 	n_context = tokenized_length
 	ngram = 7
+	kernel = 4
 
 	vocab_size = len(tokenizer)
-
+	n_vocab = len(tokenizer)
 	embed_comparison = 128
-
-
+	
+	compression = 1
 	decoder_dim = 512
-	model = AutoencodingMixer(n_vocab, encoder_dim, n_layers, tokenized_length, compression=compression, n_heads=heads, kernel=kernel, unroll=True, random=False, frozen_encoder=None, clm_encoder=False)
-.to(device)
-	load_model(autoencoder, '/home/bbadger/Desktop/fineweb_autoencoding_mixer_512c1_d512_n16_c256_b32x4/checkpoint-200000/model.safetensors')
+	encoder_dim = 512
+	autoencoder = AutoencodingMixer(n_vocab, encoder_dim, n_layers, tokenized_length, compression=compression, n_heads=n_heads, kernel=kernel, unroll=True, random=False, frozen_encoder=None, clm_encoder=False)
+	load_model(autoencoder, '/home/bbadger/Desktop/fineweb_autoencoding_mixer_512c1_d512_n16_c256_b32x4/checkpoint-200001/model.safetensors')
 	
 	decoder = RetrievalMixer(dim, n_layers, embed_comparison)
 	model = RetrievalAutoencoderMixer(autoencoder, custom_decoder=decoder, ngram_size=ngram, embed_comparison=embed_comparison, padding_side='left', pad_token_id=tokenizer.pad_token_id).to(device)
@@ -259,7 +285,7 @@ _c{tokenized_length}_b{batch_size}x{n_devices}'
 		per_device_eval_batch_size=total_sample_size,
 		gradient_accumulation_steps=1,
 		warmup_steps=500,
-		eval_steps=2000,
+		eval_steps=10000,
 		save_steps=10000,
 		logging_steps=500,
 		learning_rate=2e-4,

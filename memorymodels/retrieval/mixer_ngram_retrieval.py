@@ -85,13 +85,14 @@ class BidirectionalMixerBlock(nn.Module):
 
 class RetrievalMixer(nn.Module):
 
-	def __init__(self, dim, depth, n_samples):
+	def __init__(self, dim, depth, n_samples, kernel=1):
 		super().__init__()
 		self.mixerblocks = nn.ModuleList(
 			[MixerBlock(
 				dim = dim,
 				length = n_samples,
-				causal=False
+				causal=False,
+				kernel=kernel
 				)
 			for i in range(depth)]
 			).to(device)
@@ -107,15 +108,15 @@ class RetrievalMixer(nn.Module):
 		for block in self.mixerblocks:
 			x = block(x)
 		output = self.retrieval_head(x)
-		target_output = output[..., 1:, :].contiguous() # first output is from query
-		labels = torch.unsqueeze(labels, 1) # or target_output = torch.squeeze(target_output, dim=-1)
+		target_output = output # output[..., 1:, :].contiguous() # first output is from query
+		#labels = torch.unsqueeze(labels, 1) # or target_output = torch.squeeze(target_output, dim=-1)
 		loss = self.cel(target_output, labels) # compare predicted to actual match
 		return loss, target_output
 
 
 class RetrievalAutoencoderMixer(nn.Module):
 
-	def __init__(self, model, custom_decoder=None, embed_comparison=256, pad_ngram=True, pad_token_id=1, padding_side='right', ngram_size=7):
+	def __init__(self, model, custom_decoder=None, embed_comparison=256, pad_ngram=True, pad_token_id=1, padding_side='left', ngram_size=7):
 
 		super().__init__()
 		self.wte = model.wte
@@ -158,10 +159,8 @@ class RetrievalAutoencoderMixer(nn.Module):
 				pad_ngram = (torch.ones(input_ids.shape[1] - self.ngram_size) * self.pad_token_id).to(torch.long).to(input_ids.device)
 				if self.padding_side == 'right':
 					sample_ngram = torch.cat((sample_ngram, pad_ngram), dim=0)
-					attention_ngram = torch.cat((torch.ones(self.ngram_size, dtype=torch.long), torch.zeros(input_ids.shape[1] - self.ngram_size, dtype=torch.long)), dim=0).to(input_ids.device)
 				elif self.padding_side == 'left':
 					sample_ngram = torch.cat((pad_ngram, sample_ngram), dim=0)
-					attention_ngram = torch.cat((torch.zeros(input_ids.shape[1] - self.ngram_size, dtype=torch.long), torch.ones(self.ngram_size, dtype=torch.long)), dim=0).to(input_ids.device)
 
 			all_indices.append(matching_index)
 			all_ngrams.append(sample_ngram)
@@ -171,13 +170,14 @@ class RetrievalAutoencoderMixer(nn.Module):
 			sample_embeddings = self.wte(all_ngrams)
 		for block in self.encoderblocks:
 			sample_embeddings = block(sample_embeddings) # shape [b t e]
-		sample_embeddings = sample_embeddings[:, -1, :] 
+		sample_embeddings = sample_embeddings[:, -1, :]  # [:, -1, :]
 		embedding_swap_indices = [n*self.embed_comparison for n in range(n_microbatches)]
 		embeddings[embedding_swap_indices] = sample_embeddings
 		# reshape embeddings into minibatches
 		embeddings = rearrange(embeddings, '(b c) h -> b c h', c=self.embed_comparison)
 		# label reassignment
 		labels = torch.tensor(all_indices, dtype=torch.long).unsqueeze(1).to(input_ids.device)
+		_, output = self.decoder(embeddings, labels=labels) # labels = labels for innate loss calc
 		for block in self.decoder.mixerblocks:
 			embeddings = block(embeddings)
 		output = self.retrieval_head(embeddings)
@@ -241,9 +241,11 @@ if __name__ == '__main__':
 	decoder_dim = 512
 	encoder_dim = 512
 	autoencoder = AutoencodingMixer(n_vocab, encoder_dim, n_layers, tokenized_length, compression=compression, n_heads=n_heads, kernel=kernel, unroll=True, random=False, frozen_encoder=None, clm_encoder=False)
-	load_model(autoencoder, '/home/bbadger/Desktop/fineweb_autoencoding_mixer_512c1_d512_n16_c256_b32x4/checkpoint-200001/model.safetensors')
+	#load_model(autoencoder, '/home/bbadger/Desktop/fineweb_autoencoding_mixer_512c1_d512_n16_c256_b32x4/checkpoint-200001/model.safetensors')
 	
-	decoder = RetrievalMixer(dim, n_layers, embed_comparison)
+
+	decoder_layers = 8
+	decoder = RetrievalMixer(decoder_dim, decoder_layers, embed_comparison, kernel=kernel)
 	model = RetrievalAutoencoderMixer(autoencoder, custom_decoder=decoder, ngram_size=ngram, embed_comparison=embed_comparison, padding_side='left', pad_token_id=tokenizer.pad_token_id).to(device)
 
 	train_path = f"{data_root}/fineweb-edu-tokenized-train-lpad-c512"
@@ -254,7 +256,7 @@ if __name__ == '__main__':
 	world_size = int(os.environ["WORLD_SIZE"])
 	autoencoder = torch.compile(autoencoder).to(rank)
 	train_dataset = load_from_disk(train_path).take(1000000).map(half_data, batched=False, num_proc=16).map(embed_data, batched=True, batch_size=256) # 1000000
-	test_dataset = load_from_disk(test_path).take(50000).map(half_data, batched=False, num_proc=16).map(embed_data, batched=True, batch_size=256)
+	test_dataset = load_from_disk(test_path).take(500).map(half_data, batched=False, num_proc=16).map(embed_data, batched=True, batch_size=256)
 
 	train_dataset = train_dataset.cast_column("embeddings", Sequence(Value("float32"), length=512))	
 	train_dataset = train_dataset.with_format("torch", columns=["embeddings", "input_ids"], output_all_columns=False)
@@ -275,7 +277,7 @@ if __name__ == '__main__':
 
 	# descriptive name for output
 	output_dir = f'{checkpoint_root}/fineweb_pretrainedauto_mixer_{ngram}gram_decoder_e128\
-_{dim}\
+_{decoder_layers}\
 _n{n_layers}\
 _c{tokenized_length}_b{batch_size}x{n_devices}'
 

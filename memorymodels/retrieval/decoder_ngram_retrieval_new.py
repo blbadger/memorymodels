@@ -68,7 +68,7 @@ class RetrievalTransformer(nn.Module):
 
 class RetrievalAutoencoderTransformer(nn.Module):
 
-	def __init__(self, model, custom_decoder=None, embed_comparison=256, pad_ngram=True, pad_token_id=1, padding_side='right', ngram_size=7):
+	def __init__(self, model, custom_decoder=None, encoder_dim=512, decoder_dim=512, embed_comparison=256, pad_ngram=True, pad_token_id=1, padding_side='right', ngram_size=7):
 
 		super().__init__()
 		if not isinstance(model.encoder, LlamaModel):
@@ -87,10 +87,13 @@ class RetrievalAutoencoderTransformer(nn.Module):
 			self.decoder = custom_decoder
 		else:
 			self.decoder = model.decoder
+		self.projection = None
+		if encoder_dim != decoder_dim:
+			self.projection = nn.Linear(encoder_dim, decoder_dim, bias=True)
 		self.ngram_size = ngram_size
 		self.pad_token_id = pad_token_id
 		self.padding_side = padding_side
-		self.retrieval_head = nn.Linear(dim, 1, bias=True)
+		self.retrieval_head = nn.Linear(decoder_dim, 1, bias=True)
 		self.cel = torch.nn.CrossEntropyLoss()
 		self.embed_comparison = embed_comparison
 		self.pad_ngram=pad_ngram
@@ -134,6 +137,8 @@ class RetrievalAutoencoderTransformer(nn.Module):
 		embeddings = rearrange(embeddings, '(b c) h -> b c h', c=self.embed_comparison)
 		# label reassignment
 		labels = torch.tensor(all_indices, dtype=torch.long).unsqueeze(1).to(input_ids.device)
+		if self.projection:
+			embeddings = self.projection(embeddings)
 		if isinstance(self.decoder, AbbreviatedModel):
 			output = self.decoder(embeddings)
 		else:
@@ -210,8 +215,9 @@ if __name__ == '__main__':
 	#encoder = model.model #LlamaModel object
 	#print (encoder)
 	decoder_layers = 8
+	decoder_dim = 1024
 	decoder_config_kwargs = { 
-                'hidden_size':dim,
+                'hidden_size':decoder_dim,
                 'intermediate_size': 4*dim,
                 'num_hidden_layers': decoder_layers,
                 'num_attention_heads': n_heads,
@@ -229,14 +235,14 @@ if __name__ == '__main__':
 	# datasets.config.IN_MEMORY_MAX_SIZE = 1e9
 	# train_dataset = load_from_disk(train_path)
 	# test_dataset = load_from_disk(test_path)
-	decoder_dim = 512
+	dim = 512
 	encoder_model = AbbreviatedModel(LlamaForCausalLM(configuration), tokenized_length=tokenized_length)
 	decoder_model = AbbreviatedModel(LlamaForCausalLM(configuration), tokenized_length=tokenized_length)
-	autoencoder = UnrolledAutoencodingTransformer(vocab_size, decoder_dim, encoder_model, decoder_model, tokenized_length=tokenized_length, compression=1, freeze_encoder=False).to(device)
+	autoencoder = UnrolledAutoencodingTransformer(vocab_size, dim, encoder_model, decoder_model, tokenized_length=tokenized_length, compression=1, freeze_encoder=False).to(device)
 	load_model(autoencoder, '/home/bbadger/Desktop/fineweb_autoencoding_transformer_512c1_d512_n8_c256_b32x4/checkpoint-200000/model.safetensors')
 	decoder = LlamaModel(decoder_config)
 
-	model = RetrievalAutoencoderTransformer(autoencoder, custom_decoder=decoder, ngram_size=ngram, embed_comparison=embed_comparison, padding_side='left', pad_token_id=tokenizer.pad_token_id).to(device)
+	model = RetrievalAutoencoderTransformer(autoencoder, encoder_dim=dim, decoder_dim=decoder_dim, custom_decoder=decoder, ngram_size=ngram, embed_comparison=embed_comparison, padding_side='left', pad_token_id=tokenizer.pad_token_id).to(device)
 
 	datasets.config.IN_MEMORY_MAX_SIZE = 10 * 1024**3
 	rank = int(os.environ["RANK"])
@@ -264,7 +270,7 @@ if __name__ == '__main__':
 
 	# descriptive name for output
 	output_dir = f'{checkpoint_root}/fineweb_pretrainedauto_{ngram}gram_decoder_e128\
-_{dim}\
+_{decoder_dim}\
 _n{decoder_layers}\
 _c{tokenized_length}_b{batch_size}x{n_devices}'
 

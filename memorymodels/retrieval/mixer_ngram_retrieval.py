@@ -31,7 +31,7 @@ from torch.utils.data import DataLoader, BatchSampler, RandomSampler
 from torch.utils.data import Sampler, DistributedSampler
 
 from ..mixer_autoencoder import AutoencodingMixer, MixerBlock
-
+from ..mixer_clm_compiled import LanguageMixer as CompLanguageMixer
 
 class LanguageMixer(nn.Module):
 
@@ -120,8 +120,11 @@ class RetrievalAutoencoderMixer(nn.Module):
 
 		super().__init__()
 		self.wte = model.wte
-
-		self.encoderblocks = model.encoderblocks
+		print (model, isinstance(model, CompLanguageMixer))
+		if isinstance(model, CompLanguageMixer):
+			self.encoderblocks = model.mixerblocks
+		else:
+			self.encoderblocks = model.encoderblocks
 		self.lm_head = model.lm_head
 		# freeze the encoder
 		for name, param in self.encoderblocks.named_parameters():
@@ -201,8 +204,12 @@ def half_data(example):
 def embed_data(example):
 	x = torch.tensor(example['input_ids']).to(rank)
 	x = autoencoder.wte(x)
-	for i in range(len(autoencoder.encoderblocks)):
-		x = autoencoder.encoderblocks[i](x)
+	if isinstance(autoencoder._orig_mod, CompLanguageMixer):
+		for i in range(len(autoencoder.mixerblocks)):
+			x = autoencoder.mixerblocks[i](x)
+	else:
+		for i in range(len(autoencoder.encoderblocks)):
+			x = autoencoder.encoderblocks[i](x)
 	x = x.to('cpu')
 	x = x.numpy().astype("float32")
 	# x has shape [b, t, e]
@@ -231,7 +238,7 @@ if __name__ == '__main__':
 	n_heads = 0
 	n_context = tokenized_length
 	ngram = 7
-	kernel = 4
+	kernel = 1
 
 	vocab_size = len(tokenizer)
 	n_vocab = len(tokenizer)
@@ -240,10 +247,11 @@ if __name__ == '__main__':
 	compression = 1
 	decoder_dim = 512
 	encoder_dim = 512
-	autoencoder = AutoencodingMixer(n_vocab, encoder_dim, n_layers, tokenized_length, compression=compression, n_heads=n_heads, kernel=kernel, unroll=True, random=False, frozen_encoder=None, clm_encoder=False)
+	#autoencoder = AutoencodingMixer(n_vocab, encoder_dim, n_layers, tokenized_length, compression=compression, n_heads=n_heads, kernel=kernel, unroll=True, random=False, frozen_encoder=None, clm_encoder=False)
 	#load_model(autoencoder, '/home/bbadger/Desktop/fineweb_autoencoding_mixer_512c1_d512_n16_c256_b32x4/checkpoint-200001/model.safetensors')
 	
-
+	autoencoder = CompLanguageMixer(n_vocab, encoder_dim, n_layers, tokenized_length, n_heads=n_heads, kernel=kernel)
+	load_model(autoencoder, '/home/bbadger/Desktop/fineweb_mixer_512c1_d512_n16_c256_b32x4/checkpoint-200000/model.safetensors')
 	decoder_layers = 8
 	decoder = RetrievalMixer(decoder_dim, decoder_layers, embed_comparison, kernel=kernel)
 	model = RetrievalAutoencoderMixer(autoencoder, custom_decoder=decoder, ngram_size=ngram, embed_comparison=embed_comparison, padding_side='left', pad_token_id=tokenizer.pad_token_id).to(device)
@@ -256,7 +264,7 @@ if __name__ == '__main__':
 	world_size = int(os.environ["WORLD_SIZE"])
 	autoencoder = torch.compile(autoencoder).to(rank)
 	train_dataset = load_from_disk(train_path).take(1000000).map(half_data, batched=False, num_proc=16).map(embed_data, batched=True, batch_size=256) # 1000000
-	test_dataset = load_from_disk(test_path).take(500).map(half_data, batched=False, num_proc=16).map(embed_data, batched=True, batch_size=256)
+	test_dataset = load_from_disk(test_path).take(50000).map(half_data, batched=False, num_proc=16).map(embed_data, batched=True, batch_size=256)
 
 	train_dataset = train_dataset.cast_column("embeddings", Sequence(Value("float32"), length=512))	
 	train_dataset = train_dataset.with_format("torch", columns=["embeddings", "input_ids"], output_all_columns=False)

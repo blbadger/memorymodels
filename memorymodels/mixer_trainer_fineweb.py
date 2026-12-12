@@ -6,7 +6,6 @@ from einops import rearrange
 import transformers
 from transformers import AutoTokenizer
 import torch.nn as nn
-import mlflow
 import datasets
 from datasets import load_dataset, load_from_disk
 import safetensors
@@ -34,12 +33,12 @@ tokenizer.pad_token = tokenizer.eos_token
 n_vocab = len(tokenizer)
 print ('Vocab size: ', n_vocab)
 
-tokenized_length = 1024
+tokenized_length = 256
 encoder_dim = 512
-decoder_dim = 1024
+decoder_dim = 512
 n_layers = 16
 compression = 1
-heads = 4
+heads = 0
 kernel = 1
 
 class modelwrap(nn.Module):
@@ -95,29 +94,28 @@ model = CompLanguageMixer(n_vocab, decoder_dim, n_layers, tokenized_length, n_he
 #model = RecurrentMemoryMixer(n_vocab, decoder_dim, n_layers, tokenized_length, n_heads=heads, kernel=kernel, n_chunks=8)
 
 print (model)
-train_path = f"{data_root}/stack-tokenized-train-c1024-8k"
-test_path = f"{data_root}/stack-tokenized-test-c1024-8k"
+train_path = f"{data_root}/fineweb-edu-tokenized-train-lpad-c512"
+test_path = f"{data_root}/fineweb-edu-tokenized-test-lpad-c512"
 
 datasets.config.IN_MEMORY_MAX_SIZE = 1e9
 train_dataset = load_from_disk(train_path, keep_in_memory=None)
 test_dataset = load_from_disk(test_path, keep_in_memory=None)
 
 def get_chunk(example):
-	example['input_ids'] = example['input_ids'][:256]
+	example['input_ids'] = example['input_ids'][256:]
 	return example
-#train_dataset = train_dataset.map(get_chunk, num_proc=12)
-#test_dataset = test_dataset.map(get_chunk, num_proc=12)
+train_dataset = train_dataset.map(get_chunk, num_proc=12)
+test_dataset = test_dataset.map(get_chunk, num_proc=12)
 
-mlflow.end_run()
 
-batch_size = 8
+batch_size = 32
 n_devices = 4
 # get number of devices (assumes that all visible devices are used for training)
 if torch.cuda.is_available():
     n_devices = torch.cuda.device_count()
 
 # descriptive name for output
-output_dir = f'{checkpoint_root}/stack_mixer_h4\
+output_dir = f'{checkpoint_root}/fineweb_mixer\
 _{encoder_dim}\
 c{compression}\
 _d{decoder_dim}\
@@ -128,7 +126,7 @@ training_arguments = transformers.TrainingArguments(
 	num_train_epochs=3,
 	per_device_train_batch_size=batch_size,
 	per_device_eval_batch_size=batch_size,
-        gradient_accumulation_steps=2,
+        gradient_accumulation_steps=1,
 	warmup_steps=500,
 	eval_steps=4000,
 	save_steps=8000,
@@ -141,7 +139,8 @@ training_arguments = transformers.TrainingArguments(
 	overwrite_output_dir=True,
 	save_safetensors=True,
 	max_steps=200000,
-        torch_compile=True
+        torch_compile=True,
+	report_to='none'
 )
 
 trainer = transformers.Trainer(

@@ -116,7 +116,7 @@ class RetrievalMixer(nn.Module):
 
 class RetrievalAutoencoderMixer(nn.Module):
 
-	def __init__(self, model, custom_decoder=None, embed_comparison=256, pad_ngram=True, pad_token_id=1, padding_side='left', ngram_size=7):
+	def __init__(self, model, custom_decoder=None, embed_comparison=256, pad_ngram=True, pad_token_id=1, padding_side='left', ngram_size=7, freeze_encoder=True):
 
 		super().__init__()
 		self.wte = model.wte
@@ -126,11 +126,12 @@ class RetrievalAutoencoderMixer(nn.Module):
 		else:
 			self.encoderblocks = model.encoderblocks
 		self.lm_head = model.lm_head
-		# freeze the encoder
-		for name, param in self.encoderblocks.named_parameters():
-			param.requires_grad = False
-		for name, param in self.wte.named_parameters():
-			param.requires_grad = False
+		if freeze_encoder:	
+			# freeze the encoder
+			for name, param in self.encoderblocks.named_parameters():
+				param.requires_grad = False
+			for name, param in self.wte.named_parameters():
+				param.requires_grad = False
 		# trainable decoder
 		if custom_decoder:
 			self.decoder = custom_decoder
@@ -242,16 +243,16 @@ if __name__ == '__main__':
 
 	vocab_size = len(tokenizer)
 	n_vocab = len(tokenizer)
-	embed_comparison = 128
+	embed_comparison = 32
 	
 	compression = 1
 	decoder_dim = 512
 	encoder_dim = 512
-	#autoencoder = AutoencodingMixer(n_vocab, encoder_dim, n_layers, tokenized_length, compression=compression, n_heads=n_heads, kernel=kernel, unroll=True, random=False, frozen_encoder=None, clm_encoder=False)
-	#load_model(autoencoder, '/home/bbadger/Desktop/fineweb_autoencoding_mixer_512c1_d512_n16_c256_b32x4/checkpoint-200001/model.safetensors')
+	autoencoder = AutoencodingMixer(n_vocab, encoder_dim, n_layers, tokenized_length, compression=compression, n_heads=n_heads, kernel=kernel, unroll=True, random=False, frozen_encoder=None, clm_encoder=False)
+	load_model(autoencoder, '/home/bbadger/Desktop/fineweb_autoencoding_mixer_512c1_d512_n16_c256_b32x4/checkpoint-200001/model.safetensors')
 	
-	autoencoder = CompLanguageMixer(n_vocab, encoder_dim, n_layers, tokenized_length, n_heads=n_heads, kernel=kernel)
-	load_model(autoencoder, '/home/bbadger/Desktop/fineweb_mixer_512c1_d512_n16_c256_b32x4/checkpoint-200000/model.safetensors')
+	#autoencoder = CompLanguageMixer(n_vocab, encoder_dim, n_layers, tokenized_length, n_heads=n_heads, kernel=kernel)
+	#load_model(autoencoder, '/home/bbadger/Desktop/fineweb_mixer_512c1_d512_n16_c256_b32x4/checkpoint-200000/model.safetensors')
 	decoder_layers = 8
 	decoder = RetrievalMixer(decoder_dim, decoder_layers, embed_comparison, kernel=kernel)
 	model = RetrievalAutoencoderMixer(autoencoder, custom_decoder=decoder, ngram_size=ngram, embed_comparison=embed_comparison, padding_side='left', pad_token_id=tokenizer.pad_token_id).to(device)
@@ -275,7 +276,7 @@ if __name__ == '__main__':
 	tokenizer.pad_token = tokenizer.eos_token
 	pad_token = int(tokenizer.encode(tokenizer.pad_token)[-1])
 
-	batch_size = 32
+	batch_size = 64
 	total_sample_size = batch_size * embed_comparison
 	n_devices = 4
 
@@ -284,7 +285,7 @@ if __name__ == '__main__':
 		n_devices = torch.cuda.device_count()
 
 	# descriptive name for output
-	output_dir = f'{checkpoint_root}/fineweb_pretrainedauto_mixer_{ngram}gram_decoder_e128\
+	output_dir = f'{checkpoint_root}/fineweb_pretrainedauto_mixer_unfrozenenc_{ngram}gram_decoder_e32\
 _{decoder_layers}\
 _n{n_layers}\
 _c{tokenized_length}_b{batch_size}x{n_devices}'
@@ -307,8 +308,8 @@ _c{tokenized_length}_b{batch_size}x{n_devices}'
 		save_safetensors=True,
 		max_steps=200000,
 		torch_compile=True,
-        report_to='none',
-        dataloader_num_workers=4,
+		report_to='none',
+		dataloader_num_workers=4,
 		dataloader_pin_memory=True,
 		dataloader_prefetch_factor=4,
 		dataloader_persistent_workers=True

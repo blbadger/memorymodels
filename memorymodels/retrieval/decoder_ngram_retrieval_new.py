@@ -233,7 +233,6 @@ if __name__ == '__main__':
 	decoder_config = LlamaConfig(**decoder_config_kwargs)
 	decoder_model = AbbreviatedModel(LlamaForCausalLM(configuration), tokenized_length=embed_comparison)
 	autoencoder = UnrolledAutoencodingTransformer(vocab_size, dim, encoder, decoder_model, tokenized_length=tokenized_length, compression=1, freeze_encoder=False)
-	#model = RetrievalAutoencoderTransformer(autoencoder, custom_decoder=decoder_model, ngram_size=ngram, embed_comparison=embed_comparison, padding_side='right', pad_token_id=tokenizer.pad_token_id).to(device)
 
 
 	train_path = f"{data_root}/fineweb-edu-tokenized-train-lpad-c512"
@@ -247,8 +246,7 @@ if __name__ == '__main__':
 	#autoencoder = UnrolledAutoencodingTransformer(vocab_size, dim, encoder_model, decoder_model, tokenized_length=tokenized_length, compression=1, freeze_encoder=False).to(device)
 	#load_model(autoencoder, '/home/bbadger/Desktop/fineweb_autoencoding_transformer_512c1_d512_n8_c256_b32x4/checkpoint-200000/model.safetensors')
 	decoder = LlamaModel(decoder_config)
-
-	model = RetrievalAutoencoderTransformer(autoencoder, encoder_dim=dim, decoder_dim=decoder_dim, custom_decoder=decoder, ngram_size=ngram, embed_comparison=embed_comparison, padding_side='left', pad_token_id=tokenizer.pad_token_id, freeze_encoder=False, train_embedder=False).to(device)
+	model = RetrievalAutoencoderTransformer(autoencoder, encoder_dim=dim, decoder_dim=decoder_dim, custom_decoder=decoder, ngram_size=ngram, embed_comparison=embed_comparison, padding_side='left', pad_token_id=tokenizer.pad_token_id, freeze_encoder=False, train_embedder=False)
 
 	datasets.config.IN_MEMORY_MAX_SIZE = 10 * 1024**3
 	rank = int(os.environ["RANK"])
@@ -276,10 +274,10 @@ if __name__ == '__main__':
 		n_devices = torch.cuda.device_count()
 
 	# descriptive name for output
-	output_dir = f'{checkpoint_root}/fineweb_pretrainedcl_unfrozenngram_{ngram}gram_decoder_e32\
+	output_dir = f'{checkpoint_root}/fineweb_pretrainedclm_unfrozenauto_{ngram}gram_decoder_e32\
 _{decoder_dim}\
 _n{decoder_layers}\
-_c{tokenized_length}_b{batch_size}x{n_devices}'
+_c{tokenized_length}_b{batch_size}x{n_devices}x2'
 
 	training_arguments = transformers.TrainingArguments(
 		num_train_epochs=2,

@@ -120,7 +120,6 @@ class RetrievalAutoencoderMixer(nn.Module):
 
 		super().__init__()
 		self.wte = model.wte
-		print (model, isinstance(model, CompLanguageMixer))
 		if isinstance(model, CompLanguageMixer):
 			self.encoderblocks = model.mixerblocks
 		else:
@@ -140,7 +139,7 @@ class RetrievalAutoencoderMixer(nn.Module):
 		self.ngram_size = ngram_size
 		self.pad_token_id = pad_token_id
 		self.padding_side = padding_side
-		self.retrieval_head = nn.Linear(dim, 1, bias=True)
+		self.retrieval_head = nn.Linear(dim, 1, bias=False)
 		self.cel = torch.nn.CrossEntropyLoss()
 		self.embed_comparison = embed_comparison
 		self.pad_ngram=pad_ngram
@@ -175,16 +174,22 @@ class RetrievalAutoencoderMixer(nn.Module):
 		for block in self.encoderblocks:
 			sample_embeddings = block(sample_embeddings) # shape [b t e]
 		sample_embeddings = sample_embeddings[:, -1, :]  # [:, -1, :]
+		#print (f'sample embeddings: {sample_embeddings}')
+		#print (f'original embeddings: {embeddings}')
 		embedding_swap_indices = [n*self.embed_comparison for n in range(n_microbatches)]
 		embeddings[embedding_swap_indices] = sample_embeddings
 		# reshape embeddings into minibatches
 		embeddings = rearrange(embeddings, '(b c) h -> b c h', c=self.embed_comparison)
+		#print (f'updated embeddings: {embeddings}')
 		# label reassignment
-		labels = torch.tensor(all_indices, dtype=torch.long).unsqueeze(1).to(input_ids.device)
-		_, output = self.decoder(embeddings, labels=labels) # labels = labels for innate loss calc
+		labels = torch.tensor(all_indices, dtype=torch.long).to(input_ids.device)
+		labels -= 1 # no score on query
+		#_, output = self.decoder(embeddings, labels=labels) # for innate loss calc
 		for block in self.decoder.mixerblocks:
 			embeddings = block(embeddings)
-		output = self.retrieval_head(embeddings)
+		output = self.retrieval_head(embeddings).squeeze(-1) # shape [b c]
+		output = output[:, 1:] # no score on query
+		#print (torch.argmax(output, dim=1))	
 		if not self.training:
 			# top-1 retrieval accuracy metric
 			predicted_matches = torch.argmax(output, dim=1)
@@ -239,7 +244,7 @@ if __name__ == '__main__':
 	n_heads = 0
 	n_context = tokenized_length
 	ngram = 7
-	kernel = 1
+	kernel = 4
 
 	vocab_size = len(tokenizer)
 	n_vocab = len(tokenizer)
@@ -255,7 +260,7 @@ if __name__ == '__main__':
 	#load_model(autoencoder, '/home/bbadger/Desktop/fineweb_mixer_512c1_d512_n16_c256_b32x4/checkpoint-200000/model.safetensors')
 	decoder_layers = 8
 	decoder = RetrievalMixer(decoder_dim, decoder_layers, embed_comparison, kernel=kernel)
-	model = RetrievalAutoencoderMixer(autoencoder, custom_decoder=decoder, ngram_size=ngram, embed_comparison=embed_comparison, padding_side='left', pad_token_id=tokenizer.pad_token_id).to(device)
+	model = RetrievalAutoencoderMixer(autoencoder, custom_decoder=decoder, ngram_size=ngram, embed_comparison=embed_comparison, padding_side='left', pad_token_id=tokenizer.pad_token_id, freeze_encoder=False).to(device)
 
 	train_path = f"{data_root}/fineweb-edu-tokenized-train-lpad-c512"
 	test_path = f"{data_root}/fineweb-edu-tokenized-test-lpad-c512"
@@ -299,7 +304,7 @@ _c{tokenized_length}_b{batch_size}x{n_devices}'
 		eval_steps=10000,
 		save_steps=10000,
 		logging_steps=500,
-		learning_rate=2e-4,
+		learning_rate=1e-4,
 		fp16=True,
 		eval_strategy='steps',
 		output_dir=output_dir,

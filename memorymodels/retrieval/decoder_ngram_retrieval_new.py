@@ -198,7 +198,7 @@ if __name__ == '__main__':
 
 	tokenized_length = 256
 	dim = 512
-	n_layers = 16
+	n_layers = 8
 	n_heads = 4
 	n_context = tokenized_length
 	ngram = 7
@@ -214,12 +214,12 @@ if __name__ == '__main__':
 	print (llama_config_kwargs)
 	# Initializing a LLaMA model
 	configuration = LlamaConfig(**llama_config_kwargs)
-	embed_comparison = 32
+	embed_comparison = 128
 
 	# loads a pretrained (on FineWeb) CLM model
-	model = LlamaForCausalLM(configuration)
-	load_model(model, f"{checkpoint_root}/fineweb_training/fineweb_llama_n16_h4_b32/checkpoint-200000/model.safetensors")
-	encoder = model.model #LlamaModel object
+	#model = LlamaForCausalLM(configuration)
+	#load_model(model, f"{checkpoint_root}/fineweb_training/fineweb_llama_n16_h4_b32/checkpoint-200000/model.safetensors")
+	#encoder = model.model #LlamaModel object
 	
 	decoder_layers = 8
 	decoder_dim = 1024
@@ -232,7 +232,7 @@ if __name__ == '__main__':
         }
 	decoder_config = LlamaConfig(**decoder_config_kwargs)
 	decoder_model = AbbreviatedModel(LlamaForCausalLM(configuration), tokenized_length=embed_comparison)
-	autoencoder = UnrolledAutoencodingTransformer(vocab_size, dim, encoder, decoder_model, tokenized_length=tokenized_length, compression=1, freeze_encoder=False)
+	#autoencoder = UnrolledAutoencodingTransformer(vocab_size, dim, encoder, decoder_model, tokenized_length=tokenized_length, compression=1, freeze_encoder=False)
 
 
 	train_path = f"{data_root}/fineweb-edu-tokenized-train-lpad-c512"
@@ -241,10 +241,10 @@ if __name__ == '__main__':
 	# train_dataset = load_from_disk(train_path)
 	# test_dataset = load_from_disk(test_path)
 	dim = 512
-	#encoder_model = AbbreviatedModel(LlamaForCausalLM(configuration), tokenized_length=tokenized_length)
-	#decoder_model = AbbreviatedModel(LlamaForCausalLM(configuration), tokenized_length=tokenized_length)
-	#autoencoder = UnrolledAutoencodingTransformer(vocab_size, dim, encoder_model, decoder_model, tokenized_length=tokenized_length, compression=1, freeze_encoder=False).to(device)
-	#load_model(autoencoder, '/home/bbadger/Desktop/fineweb_autoencoding_transformer_512c1_d512_n8_c256_b32x4/checkpoint-200000/model.safetensors')
+	encoder_model = AbbreviatedModel(LlamaForCausalLM(configuration), tokenized_length=tokenized_length)
+	decoder_model = AbbreviatedModel(LlamaForCausalLM(configuration), tokenized_length=tokenized_length)
+	autoencoder = UnrolledAutoencodingTransformer(vocab_size, dim, encoder_model, decoder_model, tokenized_length=tokenized_length, compression=1, freeze_encoder=False).to(device)
+	load_model(autoencoder, '/home/bbadger/Desktop/fineweb_autoencoding_transformer_512c1_d512_n8_c256_b32x4/checkpoint-200000/model.safetensors')
 	decoder = LlamaModel(decoder_config)
 	model = RetrievalAutoencoderTransformer(autoencoder, encoder_dim=dim, decoder_dim=decoder_dim, custom_decoder=decoder, ngram_size=ngram, embed_comparison=embed_comparison, padding_side='left', pad_token_id=tokenizer.pad_token_id, freeze_encoder=False, train_embedder=False)
 
@@ -274,7 +274,7 @@ if __name__ == '__main__':
 		n_devices = torch.cuda.device_count()
 
 	# descriptive name for output
-	output_dir = f'{checkpoint_root}/fineweb_pretrainedclm_unfrozenauto_{ngram}gram_decoder_e32\
+	output_dir = f'{checkpoint_root}/fineweb_pretrainedauto_unfrozenauto_{ngram}gram_decoder_e128\
 _{decoder_dim}\
 _n{decoder_layers}\
 _c{tokenized_length}_b{batch_size}x{n_devices}x2'

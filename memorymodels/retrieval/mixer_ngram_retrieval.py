@@ -116,7 +116,7 @@ class RetrievalMixer(nn.Module):
 
 class RetrievalAutoencoderMixer(nn.Module):
 
-	def __init__(self, model, custom_decoder=None, embed_comparison=256, pad_ngram=True, pad_token_id=1, padding_side='left', ngram_size=7, freeze_encoder=True):
+	def __init__(self, model, decoder_dim=512, encoder_dim=512, custom_decoder=None, embed_comparison=256, pad_ngram=True, pad_token_id=1, padding_side='left', ngram_size=7, freeze_encoder=True):
 
 		super().__init__()
 		self.wte = model.wte
@@ -139,10 +139,13 @@ class RetrievalAutoencoderMixer(nn.Module):
 		self.ngram_size = ngram_size
 		self.pad_token_id = pad_token_id
 		self.padding_side = padding_side
-		self.retrieval_head = nn.Linear(dim, 1, bias=False)
+		self.retrieval_head = nn.Linear(decoder_dim, 1, bias=False)
 		self.cel = torch.nn.CrossEntropyLoss()
 		self.embed_comparison = embed_comparison
 		self.pad_ngram=pad_ngram
+		self.counter = 0
+		if encoder_dim != decoder_dim:
+			self.bridge_proj = nn.Linear(encoder_dim, decoder_dim)
 
 	def select_ngram(self, input_ids):
 		# expects inputs to be of shape [b, t]
@@ -152,6 +155,14 @@ class RetrievalAutoencoderMixer(nn.Module):
 		return sample_index, sample_ngram
 
 	def forward(self, input_ids, attention_mask=None, embeddings=None, labels=None, **kwargs):
+		if self.training:
+			self.counter += 1
+		if self.counter < 20000:
+			cos_decay = (np.cos(self.counter / 20000 * np.pi)+1)/2
+		else:
+			cos_decay = 0
+		self.ngram_size = int(max(0, 256 * cos_decay))
+		self.ngram_size = max(self.ngram_size, 7)
 		if input_ids.dim() > 2:
 			input_ids = input_ids.squeeze(0) # p b t -> b t
 		n_microbatches = input_ids.shape[0] // self.embed_comparison
@@ -174,16 +185,14 @@ class RetrievalAutoencoderMixer(nn.Module):
 		for block in self.encoderblocks:
 			sample_embeddings = block(sample_embeddings) # shape [b t e]
 		sample_embeddings = sample_embeddings[:, -1, :]  # [:, -1, :]
-		#print (f'sample embeddings: {sample_embeddings}')
-		#print (f'original embeddings: {embeddings}')
 		embedding_swap_indices = [n*self.embed_comparison for n in range(n_microbatches)]
 		embeddings[embedding_swap_indices] = sample_embeddings
 		# reshape embeddings into minibatches
 		embeddings = rearrange(embeddings, '(b c) h -> b c h', c=self.embed_comparison)
-		#print (f'updated embeddings: {embeddings}')
 		# label reassignment
 		labels = torch.tensor(all_indices, dtype=torch.long).to(input_ids.device)
 		labels -= 1 # no score on query
+		embeddings = self.bridge_proj(embeddings)
 		#_, output = self.decoder(embeddings, labels=labels) # for innate loss calc
 		for block in self.decoder.mixerblocks:
 			embeddings = block(embeddings)
@@ -243,7 +252,7 @@ if __name__ == '__main__':
 	n_layers = 16
 	n_heads = 0
 	n_context = tokenized_length
-	ngram = 7
+	ngram = 255
 	kernel = 4
 
 	vocab_size = len(tokenizer)
@@ -258,9 +267,10 @@ if __name__ == '__main__':
 	
 	#autoencoder = CompLanguageMixer(n_vocab, encoder_dim, n_layers, tokenized_length, n_heads=n_heads, kernel=kernel)
 	#load_model(autoencoder, '/home/bbadger/Desktop/fineweb_mixer_512c1_d512_n16_c256_b32x4/checkpoint-200000/model.safetensors')
-	decoder_layers = 8
+	decoder_layers = 16
+	decoder_dim = 1024
 	decoder = RetrievalMixer(decoder_dim, decoder_layers, embed_comparison, kernel=kernel)
-	model = RetrievalAutoencoderMixer(autoencoder, custom_decoder=decoder, ngram_size=ngram, embed_comparison=embed_comparison, padding_side='left', pad_token_id=tokenizer.pad_token_id, freeze_encoder=False).to(device)
+	model = RetrievalAutoencoderMixer(autoencoder, encoder_dim=encoder_dim, decoder_dim=decoder_dim, custom_decoder=decoder, ngram_size=ngram, embed_comparison=embed_comparison, padding_side='left', pad_token_id=tokenizer.pad_token_id, freeze_encoder=False).to(device)
 
 	train_path = f"{data_root}/fineweb-edu-tokenized-train-lpad-c512"
 	test_path = f"{data_root}/fineweb-edu-tokenized-test-lpad-c512"
@@ -290,7 +300,7 @@ if __name__ == '__main__':
 		n_devices = torch.cuda.device_count()
 
 	# descriptive name for output
-	output_dir = f'{checkpoint_root}/fineweb_pretrainedauto_mixer_unfrozenenc_{ngram}gram_decoder_e32\
+	output_dir = f'{checkpoint_root}/fineweb_pretrainedauto_mixer_unfrozenenc_50kannealed_{ngram}gram_decoder_e32\
 _{decoder_layers}\
 _n{n_layers}\
 _c{tokenized_length}_b{batch_size}x{n_devices}'
@@ -304,7 +314,7 @@ _c{tokenized_length}_b{batch_size}x{n_devices}'
 		eval_steps=10000,
 		save_steps=10000,
 		logging_steps=500,
-		learning_rate=1e-4,
+		learning_rate=2e-4,
 		fp16=True,
 		eval_strategy='steps',
 		output_dir=output_dir,
@@ -317,7 +327,8 @@ _c{tokenized_length}_b{batch_size}x{n_devices}'
 		dataloader_num_workers=4,
 		dataloader_pin_memory=True,
 		dataloader_prefetch_factor=4,
-		dataloader_persistent_workers=True
+		dataloader_persistent_workers=True,
+		ignore_data_skip=True
 	)
 
 	class RepeatSampler(Sampler):

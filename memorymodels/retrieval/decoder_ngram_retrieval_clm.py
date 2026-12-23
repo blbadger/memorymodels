@@ -1,7 +1,7 @@
 import torch
 from einops import rearrange
 import transformers
-from transformers import LlamaConfig, LlamaForCausalLM, LlamaModel, AutoTokenizer
+from transformers import LlamaConfig, LlamaForCausalLM, LlamaModel, AutoTokenizer, BertConfig, BertModel
 import torch.nn as nn
 import torch.nn.functional as F
 from transformers import AutoTokenizer, Trainer
@@ -17,7 +17,6 @@ import shutil
 from transformer_autoencoder import UnrolledAutoencodingTransformer, AbbreviatedModel
 from torch.utils.data import DataLoader, BatchSampler, RandomSampler
 from torch.utils.data import Sampler, DistributedSampler
-
 
 class RetrievalTransformer(nn.Module):
 
@@ -46,7 +45,7 @@ class RetrievalTransformer(nn.Module):
 		sample_ngram = input_ids[sample_index, ngram_index: ngram_index + self.ngram_size]
 		return sample_index, sample_ngram
 
-	def forward(self, input_ids, attention_mask=None, embeddings=None, labels=None, **kwargs):
+	def forward(self, input_ids, attention_mask, embeddings, labels=None, **kwargs):
 		if input_ids.dim() > 2:
 			input_ids = input_ids.squeeze(0) # p b t -> b t
 		matching_index, sample_ngram = self.select_ngram(input_ids)
@@ -69,7 +68,7 @@ class RetrievalTransformer(nn.Module):
 
 class RetrievalAutoencoderTransformer(nn.Module):
 
-	def __init__(self, model, custom_decoder=None, embed_comparison=256, pad_ngram=False, pad_token_id=1, padding_side='right', ngram_size=7):
+	def __init__(self, model, custom_decoder=None, encoder_dim=512, decoder_dim=512, embed_comparison=256, pad_ngram=True, pad_token_id=1, padding_side='right', ngram_size=7, freeze_encoder=True, train_embedder=False):
 
 		super().__init__()
 		if not isinstance(model.encoder, LlamaModel):
@@ -80,21 +79,26 @@ class RetrievalAutoencoderTransformer(nn.Module):
 		self.encoder = model.encoder
 		self.lm_head = model.lm_head
 		# freeze the encoder
-		for name, param in self.encoder.named_parameters():
-			param.requires_grad = False
+		if freeze_encoder:
+			for name, param in self.encoder.named_parameters():
+				param.requires_grad = False
 
 		# trainable decoder
 		if custom_decoder:
 			self.decoder = custom_decoder
 		else:
 			self.decoder = model.decoder
+		self.projection = None
+		if encoder_dim != decoder_dim:
+			self.projection = nn.Linear(encoder_dim, decoder_dim, bias=True)
 		self.ngram_size = ngram_size
 		self.pad_token_id = pad_token_id
 		self.padding_side = padding_side
-		self.retrieval_head = nn.Linear(dim, 1, bias=True)
+		self.retrieval_head = nn.Linear(decoder_dim, 1, bias=True)
 		self.cel = torch.nn.CrossEntropyLoss()
 		self.embed_comparison = embed_comparison
 		self.pad_ngram=pad_ngram
+		self.train_embedder = train_embedder
 
 	def select_ngram(self, input_ids):
 		# expects inputs to be of shape [b, t]
@@ -108,11 +112,11 @@ class RetrievalAutoencoderTransformer(nn.Module):
 			input_ids = input_ids.squeeze(0) # p b t -> b t
 		n_microbatches = input_ids.shape[0] // self.embed_comparison
 		all_indices, all_ngrams = [], []
+		all_embeddings = []
 		for n in range(n_microbatches):
 			matching_index, sample_ngram = self.select_ngram(input_ids[n*self.embed_comparison:n*self.embed_comparison+self.embed_comparison, :])
 			if self.pad_ngram:
 				pad_ngram = (torch.ones(input_ids.shape[1] - self.ngram_size) * self.pad_token_id).to(torch.long).to(input_ids.device)
-
 				if self.padding_side == 'right':
 					sample_ngram = torch.cat((sample_ngram, pad_ngram), dim=0)
 					attention_ngram = torch.cat((torch.ones(self.ngram_size, dtype=torch.long), torch.zeros(input_ids.shape[1] - self.ngram_size, dtype=torch.long)), dim=0).to(input_ids.device)
@@ -120,22 +124,28 @@ class RetrievalAutoencoderTransformer(nn.Module):
 					sample_ngram = torch.cat((pad_ngram, sample_ngram), dim=0)
 					attention_ngram = torch.cat((torch.zeros(input_ids.shape[1] - self.ngram_size, dtype=torch.long), torch.ones(self.ngram_size, dtype=torch.long)), dim=0).to(input_ids.device)
 
-			#sample_ngram_embedding = self.encoder(sample_ngram.unsqueeze(0))[0, -1, :]
-			#embeddings[n*self.embed_comparison] = sample_ngram_embedding # zeroth batch element is the query phrase
+			if self.train_embedder:
+				token_microbatch= input_ids[n*self.embed_comparison:(n+1)*self.embed_comparison]
+				embeddings = self.encoder(self.wte(token_microbatch))[:, -1, :]
+				all_embeddings.append(embeddings)
 			all_indices.append(matching_index)
 			all_ngrams.append(sample_ngram)
 
 		all_ngrams = torch.stack((all_ngrams), dim=0).to(input_ids.device)
 		if self.wte:
 			all_ngrams = self.wte(all_ngrams)
-		sample_embeddings = self.encoder(all_ngrams).last_hidden_state
+		sample_embeddings = self.encoder(all_ngrams) if isinstance(self.encoder, AbbreviatedModel) else self.encoder(all_ngrams).last_hidden_state
 		sample_embeddings = sample_embeddings[:, -1, :] 
 		embedding_swap_indices = [n*self.embed_comparison for n in range(n_microbatches)]
+		if self.train_embedder:
+			embeddings = torch.cat((all_embeddings), dim=0).to(input_ids.device)
 		embeddings[embedding_swap_indices] = sample_embeddings
 		# reshape embeddings into minibatches
 		embeddings = rearrange(embeddings, '(b c) h -> b c h', c=self.embed_comparison)
 		# label reassignment
 		labels = torch.tensor(all_indices, dtype=torch.long).unsqueeze(1).to(input_ids.device)
+		if self.projection:
+			embeddings = self.projection(embeddings)
 		if isinstance(self.decoder, AbbreviatedModel):
 			output = self.decoder(embeddings)
 		else:
@@ -210,39 +220,31 @@ if __name__ == '__main__':
 	model = LlamaForCausalLM(configuration)
 	load_model(model, f"{checkpoint_root}/fineweb_training/fineweb_llama_n16_h4_b32/checkpoint-200000/model.safetensors")
 	encoder = model.model #LlamaModel object
-	print (encoder)
+	
+	decoder_layers = 8
+	decoder_dim = 1024
 	decoder_config_kwargs = { 
-                'hidden_size':dim,
+                'hidden_size':decoder_dim,
                 'intermediate_size': 4*dim,
-                'num_hidden_layers': n_layers//2,
+                'num_hidden_layers': decoder_layers,
                 'num_attention_heads': n_heads,
                 'vocab_size': vocab_size
         }
 	decoder_config = LlamaConfig(**decoder_config_kwargs)
-	decoder_model = AbbreviatedModel(LlamaForCausalLM(configuration), tokenized_length=embed_comparison)
-	autoencoder = UnrolledAutoencodingTransformer(vocab_size, dim, encoder, decoder_model, tokenized_length=tokenized_length, compression=1, freeze_encoder=False)
-	model = RetrievalAutoencoderTransformer(autoencoder, custom_decoder=decoder_model, ngram_size=ngram, embed_comparison=embed_comparison, padding_side='left', pad_token_id=tokenizer.pad_token_id).to(device)
-
 
 	train_path = f"{data_root}/fineweb-edu-tokenized-train-lpad-c512"
 	test_path = f"{data_root}/fineweb-edu-tokenized-test-lpad-c512"
 	# datasets.config.IN_MEMORY_MAX_SIZE = 1e9
 	# train_dataset = load_from_disk(train_path)
 	# test_dataset = load_from_disk(test_path)
-	#decoder_dim = 512
-	#encoder_model = AbbreviatedModel(LlamaForCausalLM(configuration), tokenized_length=tokenized_length)
-	#decoder_model = AbbreviatedModel(LlamaForCausalLM(configuration), tokenized_length=tokenized_length)
-	#autoencoder = UnrolledAutoencodingTransformer(vocab_size, decoder_dim, encoder_model, decoder_model, tokenized_length=tokenized_length, compression=1, freeze_encoder=False).to(device)
-	#load_model(autoencoder, '/home/bbadger/Desktop/fineweb_autoencoding_transformer_512c1_d512_n8_c256_b32x4/checkpoint-200000/model.safetensors')
-	#decoder = LlamaModel(configuration)
+	decoder = LlamaModel(decoder_config)
+	model = RetrievalAutoencoderTransformer(autoencoder, encoder_dim=dim, decoder_dim=decoder_dim, custom_decoder=decoder, ngram_size=ngram, embed_comparison=embed_comparison, padding_side='left', pad_token_id=tokenizer.pad_token_id, freeze_encoder=False, train_embedder=False)
 
-	#model = RetrievalAutoencoderTransformer(autoencoder, custom_decoder=decoder, ngram_size=ngram, embed_comparison=embed_comparison, padding_side='right', pad_token_id=tokenizer.pad_token_id).to(device)
-
-	datasets.config.IN_MEMORY_MAX_SIZE = 10 * 1024**3 # 10 GB
+	datasets.config.IN_MEMORY_MAX_SIZE = 10 * 1024**3
 	rank = int(os.environ["RANK"])
 	world_size = int(os.environ["WORLD_SIZE"])
 	autoencoder = torch.compile(autoencoder).to(rank)
-	train_dataset = load_from_disk(train_path).take(1000000).map(half_data, batched=False, num_proc=16).map(embed_data, batched=True, batch_size=256) # 1000000
+	train_dataset = load_from_disk(train_path).take(5000000).map(half_data, batched=False, num_proc=16).map(embed_data, batched=True, batch_size=256) # 1000000
 	test_dataset = load_from_disk(test_path).take(50000).map(half_data, batched=False, num_proc=16).map(embed_data, batched=True, batch_size=256)
 
 	train_dataset = train_dataset.cast_column("embeddings", Sequence(Value("float32"), length=512))	
@@ -250,29 +252,30 @@ if __name__ == '__main__':
 
 	test_dataset = test_dataset.cast_column("embeddings", Sequence(Value("float32"), length=512))	
 	test_dataset = test_dataset.with_format("torch", columns=["embeddings", "input_ids"], output_all_columns=False)
-
+	
+	print ('dataset loaded and processed')
 	tokenizer.pad_token = tokenizer.eos_token
 	pad_token = int(tokenizer.encode(tokenizer.pad_token)[-1])
 
 	batch_size = 64
 	total_sample_size = batch_size * embed_comparison
 	n_devices = 4
-
+        grad_accum_steps = 2
 	# get number of devices (assumes that all visible devices are used for training)
 	if torch.cuda.is_available():
 		n_devices = torch.cuda.device_count()
 
 	# descriptive name for output
-	output_dir = f'{checkpoint_root}/fineweb_pretrainedclm_{ngram}gram_decoder_e128\
-_{dim}\
-_n{n_layers}\
-_c{tokenized_length}_b{batch_size}x{n_devices}'
+	output_dir = f'{checkpoint_root}/fineweb_pretrainedclm_unfrozenenc_{ngram}gram_decoder_e{embed_comparison}\
+_{decoder_dim}\
+_n{decoder_layers}\
+_c{tokenized_length}_b{batch_size}x{n_devices}x{grad_accum_steps}'
 
 	training_arguments = transformers.TrainingArguments(
 		num_train_epochs=2,
 		per_device_train_batch_size=total_sample_size,
 		per_device_eval_batch_size=total_sample_size,
-		gradient_accumulation_steps=1,
+		gradient_accumulation_steps=grad_accum_steps,
 		warmup_steps=500,
 		eval_steps=10000,
 		save_steps=10000,
@@ -286,8 +289,8 @@ _c{tokenized_length}_b{batch_size}x{n_devices}'
 		save_safetensors=True,
 		max_steps=200000,
 		torch_compile=True,
-                report_to='none',
-                dataloader_num_workers=4,
+		report_to='none',
+		dataloader_num_workers=4,
 		dataloader_pin_memory=True,
 		dataloader_prefetch_factor=4,
 		dataloader_persistent_workers=True
@@ -319,14 +322,14 @@ _c{tokenized_length}_b{batch_size}x{n_devices}'
 	            prefetch_factor=self.args.dataloader_prefetch_factor,
 	            persistent_workers=self.args.dataloader_persistent_workers,
 	        )
-	    def _get_eval_dataloader(self, eval_dataset=None):
+	    def __get_eval_dataloader(self, eval_dataset=None):
 		    ds = eval_dataset if eval_dataset is not None else self.eval_dataset
 		    base = DistributedSampler(ds, num_replicas=self.args.world_size,
 		                              rank=self.args.process_index, shuffle=False)
 		    sampler = RepeatSampler(base, n_repeats=50)
 		    return DataLoader(
 		        ds,
-		        sampler=BatchSampler(sampler, self.args.per_device_eval_batch_size, drop_last=True),
+		        sampler=BatchSampler(sampler, self.args.per_device_eval_batch_size, drop_last=False),
 		        batch_size=None,
 		        num_workers=self.args.dataloader_num_workers,
 		        pin_memory=self.args.dataloader_pin_memory,
@@ -341,7 +344,6 @@ _c{tokenized_length}_b{batch_size}x{n_devices}'
 		args=training_arguments,
 		data_collator=transformers.DataCollatorForLanguageModeling(tokenizer, mlm=False),
 	)
-
 	print (f"training model, saving to {output_dir}")
 	# save driver code snapshot in checkpoint dir
 	code_path = os.path.abspath(__file__)
@@ -349,5 +351,4 @@ _c{tokenized_length}_b{batch_size}x{n_devices}'
 		os.mkdir(output_dir)
 	shutil.copy(code_path, output_dir)
 
-	trainer.train(output_dir + 'checkpoint-150000')
-
+	trainer.train()

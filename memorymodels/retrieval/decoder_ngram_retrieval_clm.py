@@ -71,6 +71,7 @@ class RetrievalAutoencoderTransformer(nn.Module):
 	def __init__(self, model, custom_decoder=None, encoder_dim=512, decoder_dim=512, embed_comparison=256, pad_ngram=True, pad_token_id=1, padding_side='right', ngram_size=7, freeze_encoder=True, train_embedder=False):
 
 		super().__init__()
+		
 		if not isinstance(model.encoder, LlamaModel):
 			self.wte = model.wte
 		else:
@@ -238,6 +239,9 @@ if __name__ == '__main__':
 	# train_dataset = load_from_disk(train_path)
 	# test_dataset = load_from_disk(test_path)
 	decoder = LlamaModel(decoder_config)
+	decoder_model = AbbreviatedModel(LlamaForCausalLM(configuration), tokenized_length=embed_comparison)
+	autoencoder = UnrolledAutoencodingTransformer(vocab_size, dim, encoder, decoder_model, tokenized_length=tokenized_length, compression=1, freeze_encoder=False)
+	
 	model = RetrievalAutoencoderTransformer(autoencoder, encoder_dim=dim, decoder_dim=decoder_dim, custom_decoder=decoder, ngram_size=ngram, embed_comparison=embed_comparison, padding_side='left', pad_token_id=tokenizer.pad_token_id, freeze_encoder=False, train_embedder=False)
 
 	datasets.config.IN_MEMORY_MAX_SIZE = 10 * 1024**3
@@ -260,7 +264,7 @@ if __name__ == '__main__':
 	batch_size = 64
 	total_sample_size = batch_size * embed_comparison
 	n_devices = 4
-        grad_accum_steps = 2
+	grad_accum_steps = 2
 	# get number of devices (assumes that all visible devices are used for training)
 	if torch.cuda.is_available():
 		n_devices = torch.cuda.device_count()

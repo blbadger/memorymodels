@@ -189,8 +189,8 @@ if __name__ == '__main__':
 
 	model = RetrievalTransformer(model, nbag_size=nbag, padding_side='right', pad_token_id=tokenizer.pad_token_id)
 
-	train_path = f"{data_root}/fineweb-edu-tokenized-train-c512"
-	test_path = f"{data_root}/fineweb-edu-tokenized-test-c512"
+	train_path = f"{data_root}/fineweb-edu-tokenized-train-c512-8k"
+	test_path = f"{data_root}/fineweb-edu-tokenized-test-c512-8k"
 	# datasets.config.IN_MEMORY_MAX_SIZE = 1e9
 	# train_dataset = load_from_disk(train_path)
 	# test_dataset = load_from_disk(test_path)
@@ -209,7 +209,7 @@ if __name__ == '__main__':
 	    return example
 
 	datasets.config.IN_MEMORY_MAX_SIZE = 1e9 
-	train_dataset = load_from_disk(train_path).map(half_data, batched=False, num_proc=16)
+	train_dataset = load_from_disk(train_path).take(50000).map(half_data, batched=False, num_proc=16)
 	test_dataset = load_from_disk(test_path).map(half_data, batched=False, num_proc=16)
 
 	tokenizer.pad_token = tokenizer.eos_token
@@ -245,7 +245,8 @@ _c{tokenized_length}_b{batch_size}x{n_devices}'
 		overwrite_output_dir=True,
 		save_safetensors=True,
 		max_steps=200000,
-		torch_compile=True
+		torch_compile=True,
+		report_to='none'
 	)
 
 	trainer = transformers.Trainer(

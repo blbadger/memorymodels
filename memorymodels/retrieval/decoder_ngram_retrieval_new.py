@@ -68,8 +68,21 @@ class RetrievalTransformer(nn.Module):
 
 class RetrievalAutoencoderTransformer(nn.Module):
 
-	def __init__(self, model, custom_decoder=None, encoder_dim=512, decoder_dim=512, embed_comparison=256, pad_ngram=True, pad_token_id=1, padding_side='right', ngram_size=7, freeze_encoder=True, train_embedder=False):
-
+	def __init__(self, 
+		model, 
+		custom_decoder=None, 
+		encoder_dim=512, 
+		decoder_dim=512, 
+		embed_comparison=256, 
+		pad_ngram=True, 
+		pad_token_id=1, 
+		padding_side='left', 
+		ngram_size=7, 
+		freeze_encoder=True, 
+		train_embedder=False, 
+		similar_data=False,
+		mutate_data=False
+		):
 		super().__init__()
 		if not isinstance(model.encoder, LlamaModel):
 			self.wte = model.wte
@@ -99,6 +112,8 @@ class RetrievalAutoencoderTransformer(nn.Module):
 		self.embed_comparison = embed_comparison
 		self.pad_ngram=pad_ngram
 		self.train_embedder = train_embedder
+		self.similar_data = similar_data
+		self.mutate_data = mutate_data
 
 	def select_ngram(self, input_ids):
 		# expects inputs to be of shape [b, t]
@@ -107,14 +122,32 @@ class RetrievalAutoencoderTransformer(nn.Module):
 		sample_ngram = input_ids[sample_index, ngram_index: ngram_index + self.ngram_size]
 		return sample_index, sample_ngram
 
+	def mutate_inputs(self, input_ids, corruption_frequency=0.05): 
+		starting_input = input_ids[0]
+		random_tokens = torch.permute(input_ids[0]) # sample tokens in-distribution to input mask =
+		mask = torch.rand(input_ids.shape, device=input_ids.device) < corruption_frequency
+		input_ids = torch.where(mask, random_tokens, input_ids) 
+		return input_ids
+
 	def forward(self, input_ids, attention_mask=None, embeddings=None, labels=None, **kwargs):
 		if input_ids.dim() > 2:
 			input_ids = input_ids.squeeze(0) # p b t -> b t
 		n_microbatches = input_ids.shape[0] // self.embed_comparison
 		all_indices, all_ngrams = [], []
 		all_embeddings = []
+		if self.mutate_data:
+			input_ids = self.mutate_inputs(input_ids)
+
 		for n in range(n_microbatches):
-			matching_index, sample_ngram = self.select_ngram(input_ids[n*self.embed_comparison:n*self.embed_comparison+self.embed_comparison, :])
+			microbatch = input_ids[n*self.embed_comparison:n*self.embed_comparison+self.embed_comparison, :]
+
+			# Form a dataset of similar inputs
+			if self.similar_data:
+				batch_size = microbatch.shape[0]
+				_, examples = train_dataset.get_nearest_examples("embeddings", input_ids[0]["embeddings"], self.embed_comparison)
+				microbatch[1:] = examples
+
+			matching_index, sample_ngram = self.select_ngram(microbatch)
 			if self.pad_ngram:
 				pad_ngram = (torch.ones(input_ids.shape[1] - self.ngram_size) * self.pad_token_id).to(torch.long).to(input_ids.device)
 				if self.padding_side == 'right':
@@ -125,9 +158,9 @@ class RetrievalAutoencoderTransformer(nn.Module):
 					attention_ngram = torch.cat((torch.zeros(input_ids.shape[1] - self.ngram_size, dtype=torch.long), torch.ones(self.ngram_size, dtype=torch.long)), dim=0).to(input_ids.device)
 
 			if self.train_embedder:
-				token_microbatch= input_ids[n*self.embed_comparison:(n+1)*self.embed_comparison]
-				embeddings = self.encoder(self.wte(token_microbatch))[:, -1, :]
+				embeddings = self.encoder(self.wte(microbatch))[:, -1, :]
 				all_embeddings.append(embeddings)
+
 			all_indices.append(matching_index)
 			all_ngrams.append(sample_ngram)
 
@@ -140,8 +173,10 @@ class RetrievalAutoencoderTransformer(nn.Module):
 		if self.train_embedder:
 			embeddings = torch.cat((all_embeddings), dim=0).to(input_ids.device)
 		embeddings[embedding_swap_indices] = sample_embeddings
+		
 		# reshape embeddings into minibatches
 		embeddings = rearrange(embeddings, '(b c) h -> b c h', c=self.embed_comparison)
+
 		# label reassignment
 		labels = torch.tensor(all_indices, dtype=torch.long).unsqueeze(1).to(input_ids.device)
 		if self.projection:
@@ -174,7 +209,6 @@ def embed_data(example):
 		x = autoencoder.encoder(x).to('cpu')
 	else:
 		x = autoencoder.encoder(x).last_hidden_state.to('cpu')
-	#print (x.dtype)
 	x = x.numpy().astype("float32")
 	# x has shape [b, t, e]
 	example['embeddings'] = x[:, -1, :]
@@ -234,26 +268,41 @@ if __name__ == '__main__':
 	decoder_model = AbbreviatedModel(LlamaForCausalLM(configuration), tokenized_length=embed_comparison)
 	#autoencoder = UnrolledAutoencodingTransformer(vocab_size, dim, encoder, decoder_model, tokenized_length=tokenized_length, compression=1, freeze_encoder=False)
 
+	train_path = f"{data_root}/finemath-4-tokenized-train-c512-lpad-8k" 
+	test_path = f"{data_root}/finemath-4-tokenized-test-c512-lpad-8k"
 
-	train_path = f"{data_root}/fineweb-edu-tokenized-train-lpad-c512"
-	test_path = f"{data_root}/fineweb-edu-tokenized-test-lpad-c512"
-	# datasets.config.IN_MEMORY_MAX_SIZE = 1e9
-	# train_dataset = load_from_disk(train_path)
-	# test_dataset = load_from_disk(test_path)
 	dim = 512
 	encoder_model = AbbreviatedModel(LlamaForCausalLM(configuration), tokenized_length=tokenized_length)
 	decoder_model = AbbreviatedModel(LlamaForCausalLM(configuration), tokenized_length=tokenized_length)
 	autoencoder = UnrolledAutoencodingTransformer(vocab_size, dim, encoder_model, decoder_model, tokenized_length=tokenized_length, compression=1, freeze_encoder=False).to(device)
 	load_model(autoencoder, '/home/bbadger/Desktop/fineweb_autoencoding_transformer_512c1_d512_n8_c256_b32x4/checkpoint-200000/model.safetensors')
 	decoder = LlamaModel(decoder_config)
-	model = RetrievalAutoencoderTransformer(autoencoder, encoder_dim=dim, decoder_dim=decoder_dim, custom_decoder=decoder, ngram_size=ngram, embed_comparison=embed_comparison, padding_side='left', pad_token_id=tokenizer.pad_token_id, freeze_encoder=False, train_embedder=False)
+	similar_data = True
+	mutate_data = False
+	model = RetrievalAutoencoderTransformer(autoencoder, 
+		encoder_dim=dim, 
+		decoder_dim=decoder_dim, 
+		custom_decoder=decoder, 
+		ngram_size=ngram, 
+		embed_comparison=embed_comparison, 
+		padding_side='left', 
+		pad_token_id=tokenizer.pad_token_id, 
+		freeze_encoder=False, 
+		train_embedder=False, 
+		similar_data=similar_data,
+		mutate_data=mutate_data
+	)
 
 	datasets.config.IN_MEMORY_MAX_SIZE = 10 * 1024**3
 	rank = int(os.environ["RANK"])
 	world_size = int(os.environ["WORLD_SIZE"])
 	autoencoder = torch.compile(autoencoder).to(rank)
-	train_dataset = load_from_disk(train_path).take(5000000).map(half_data, batched=False, num_proc=16).map(embed_data, batched=True, batch_size=256) # 1000000
+	train_dataset = load_from_disk(train_path).take(1000000).map(half_data, batched=False, num_proc=16).map(embed_data, batched=True, batch_size=256) # 1000000
 	test_dataset = load_from_disk(test_path).take(50000).map(half_data, batched=False, num_proc=16).map(embed_data, batched=True, batch_size=256)
+
+	if similar_data:
+		train_dataset.add_faiss_index(column="embeddings")
+		test_dataset.add_faiss_index(column="embeddings")
 
 	train_dataset = train_dataset.cast_column("embeddings", Sequence(Value("float32"), length=512))	
 	train_dataset = train_dataset.with_format("torch", columns=["embeddings", "input_ids"], output_all_columns=False)

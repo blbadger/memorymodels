@@ -248,10 +248,10 @@ if __name__ == '__main__':
 	autoencoder = torch.compile(autoencoder).to(rank)
 	datasets.config.IN_MEMORY_MAX_SIZE = 10 * 1024**3
 	
-	similar_data = True
+	similar_data = False
 	mutate_data = False
 
-	train_dataset = load_from_disk(train_path).take(20000).map(half_data, batched=False, num_proc=16).map(embed_data, batched=True, batch_size=256) # 1000000
+	train_dataset = load_from_disk(train_path).take(100000).map(half_data, batched=False, num_proc=16).map(embed_data, batched=True, batch_size=256) # 1000000
 	test_dataset = load_from_disk(test_path).take(5000).map(half_data, batched=False, num_proc=16).map(embed_data, batched=True, batch_size=256)
 
 	train_dataset = train_dataset.cast_column("embeddings", Sequence(Value("float32"), length=512))	
@@ -285,7 +285,7 @@ if __name__ == '__main__':
 	batch_size = 64
 	total_sample_size = batch_size * embed_comparison
 	n_devices = 4
-	grad_accum_steps = 2
+	grad_accum_steps = 1
 	# get number of devices (assumes that all visible devices are used for training)
 	if torch.cuda.is_available():
 		n_devices = torch.cuda.device_count()

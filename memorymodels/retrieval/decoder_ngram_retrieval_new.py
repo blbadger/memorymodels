@@ -147,7 +147,7 @@ class RetrievalAutoencoderTransformer(nn.Module):
 			# Form a dataset of similar inputs
 			if self.similar_data:
 				batch_size = microbatch.shape[0]
-				_, examples = self.train_dataset.get_nearest_examples("embeddings", embeddings[0].cpu().numpy(), self.embed_comparison-1)
+				_, examples = train_dataset.get_nearest_examples("embeddings", embeddings[0].cpu().numpy(), self.embed_comparison-1)
 				microbatch[1:] = torch.tensor(examples['input_ids']).to(input_ids.device).to(input_ids.dtype)
 				embeddings[n*self.embed_comparison+1:n*self.embed_comparison+self.embed_comparison, :] = torch.tensor(examples['embeddings']).to(embeddings.dtype).to(embeddings.device)
 				microbatch_labels = torch.tensor(examples['input_ids'])
@@ -283,7 +283,7 @@ if __name__ == '__main__':
 	autoencoder = UnrolledAutoencodingTransformer(vocab_size, dim, encoder_model, decoder_model, tokenized_length=tokenized_length, compression=1, freeze_encoder=False).to(device)
 	load_model(autoencoder, '/home/bbadger/Desktop/fineweb_autoencoding_transformer_512c1_d512_n8_c256_b32x4/checkpoint-200000/model.safetensors')
 	decoder = LlamaModel(decoder_config)
-	similar_data = True
+	similar_data = False
 	mutate_data = False
 	model = RetrievalAutoencoderTransformer(autoencoder, 
 		encoder_dim=dim, 
@@ -294,10 +294,9 @@ if __name__ == '__main__':
 		padding_side='left', 
 		pad_token_id=tokenizer.pad_token_id, 
 		freeze_encoder=False, 
-		train_embedder=False, 
+		train_embedder=True, 
 		similar_data=similar_data,
 		mutate_data=mutate_data,
-		train_dataset=train_dataset
 	)
 
 	datasets.config.IN_MEMORY_MAX_SIZE = 10 * 1024**3
@@ -319,7 +318,7 @@ if __name__ == '__main__':
 	tokenizer.pad_token = tokenizer.eos_token
 	pad_token = int(tokenizer.encode(tokenizer.pad_token)[-1])
 
-	batch_size = 128
+	batch_size = 4
 	total_sample_size = batch_size * embed_comparison
 	n_devices = 4
 
@@ -328,7 +327,7 @@ if __name__ == '__main__':
 		n_devices = torch.cuda.device_count()
 
 	# descriptive name for output
-	output_dir = f'{checkpoint_root}/fineweb_pretrainedauto_unfrozenauto_{ngram}gram_decoder_e128\
+	output_dir = f'{checkpoint_root}/finemath_pretrainedauto_unfrozenauto_{ngram}gram_decoder_e32\
 _{decoder_dim}\
 _n{decoder_layers}\
 _c{tokenized_length}_b{batch_size}x{n_devices}x2'

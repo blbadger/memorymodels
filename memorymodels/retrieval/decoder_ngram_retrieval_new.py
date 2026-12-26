@@ -17,6 +17,7 @@ import shutil
 from transformer_autoencoder import UnrolledAutoencodingTransformer, AbbreviatedModel
 from torch.utils.data import DataLoader, BatchSampler, RandomSampler
 from torch.utils.data import Sampler, DistributedSampler
+import faiss
 
 class RetrievalTransformer(nn.Module):
 
@@ -144,10 +145,13 @@ class RetrievalAutoencoderTransformer(nn.Module):
 			# Form a dataset of similar inputs
 			if self.similar_data:
 				batch_size = microbatch.shape[0]
-				_, examples = train_dataset.get_nearest_examples("embeddings", input_ids[0]["embeddings"], self.embed_comparison)
-				microbatch[1:] = examples
-
+				_, examples = train_dataset.get_nearest_examples("embeddings", embeddings[0].cpu().numpy(), self.embed_comparison-1)
+				microbatch[1:] = torch.tensor(examples['input_ids']).to(input_ids.device).to(input_ids.dtype)
+				embeddings[n*self.embed_comparison+1:n*self.embed_comparison+self.embed_comparison, :] = torch.tensor(examples['embeddings']).to(embeddings.dtype).to(embeddings.device)
+				microbatch_labels = torch.tensor(examples['input_ids'])
+				#attention_mask[n*self.embed_comparison+1:(n+1)*self.embed_comparison, :] = torch.tensor(examples['attention_mask']).to(attention_mask.device).to(attention_mask.dtype)
 			matching_index, sample_ngram = self.select_ngram(microbatch)
+			#print (tokenizer.decode(microbatch[0]['input_ids']), tokenizer.decode(microbatch[1]['input_ids']))
 			if self.pad_ngram:
 				pad_ngram = (torch.ones(input_ids.shape[1] - self.ngram_size) * self.pad_token_id).to(torch.long).to(input_ids.device)
 				if self.padding_side == 'right':
@@ -248,7 +252,7 @@ if __name__ == '__main__':
 	print (llama_config_kwargs)
 	# Initializing a LLaMA model
 	configuration = LlamaConfig(**llama_config_kwargs)
-	embed_comparison = 128
+	embed_comparison = 32
 
 	# loads a pretrained (on FineWeb) CLM model
 	#model = LlamaForCausalLM(configuration)
@@ -300,15 +304,13 @@ if __name__ == '__main__':
 	train_dataset = load_from_disk(train_path).take(1000000).map(half_data, batched=False, num_proc=16).map(embed_data, batched=True, batch_size=256) # 1000000
 	test_dataset = load_from_disk(test_path).take(50000).map(half_data, batched=False, num_proc=16).map(embed_data, batched=True, batch_size=256)
 
-	if similar_data:
-		train_dataset.add_faiss_index(column="embeddings")
-		test_dataset.add_faiss_index(column="embeddings")
-
 	train_dataset = train_dataset.cast_column("embeddings", Sequence(Value("float32"), length=512))	
 	train_dataset = train_dataset.with_format("torch", columns=["embeddings", "input_ids"], output_all_columns=False)
-
 	test_dataset = test_dataset.cast_column("embeddings", Sequence(Value("float32"), length=512))	
 	test_dataset = test_dataset.with_format("torch", columns=["embeddings", "input_ids"], output_all_columns=False)
+	if similar_data:
+		train_dataset.add_faiss_index(column="embeddings", metric_type=faiss.METRIC_INNER_PRODUCT, string_factory="HNSW32")
+		test_dataset.add_faiss_index(column="embeddings", metric_type=faiss.METRIC_INNER_PRODUCT, string_factory="HNSW32")
 	
 	print ('dataset loaded and processed')
 	tokenizer.pad_token = tokenizer.eos_token

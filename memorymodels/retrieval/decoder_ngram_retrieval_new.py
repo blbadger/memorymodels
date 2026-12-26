@@ -252,6 +252,47 @@ def embed_data(example):
 	example['embeddings'] = x[:, -1, :]
 	return example
 
+	class RepeatSampler(Sampler):
+		"""Yields the base sampler's indices n_repeats times."""
+		def __init__(self, base, n_repeats):
+			self.base, self.n = base, n_repeats
+		def __iter__(self):
+			for _ in range(self.n):
+				yield from self.base
+		def __len__(self):
+			return len(self.base) * self.n
+
+class BatchedTrainer(Trainer):
+	def get_train_dataloader(self):
+		ds = self.train_dataset
+		sampler = DistributedSampler(
+			ds, num_replicas=self.args.world_size, rank=self.args.process_index,
+			shuffle=True, seed=self.args.seed,
+		)
+		return DataLoader(
+			ds,
+			sampler=BatchSampler(sampler, self.args.per_device_train_batch_size, drop_last=True),
+			batch_size=None,
+			num_workers=self.args.dataloader_num_workers,
+			pin_memory=self.args.dataloader_pin_memory,
+			prefetch_factor=self.args.dataloader_prefetch_factor,
+			persistent_workers=self.args.dataloader_persistent_workers,
+		)
+	def __get_eval_dataloader(self, eval_dataset=None):
+		ds = eval_dataset if eval_dataset is not None else self.eval_dataset
+		base = DistributedSampler(ds, num_replicas=self.args.world_size,
+								  rank=self.args.process_index, shuffle=False)
+		sampler = RepeatSampler(base, n_repeats=50)
+		return DataLoader(
+			ds,
+			sampler=BatchSampler(sampler, self.args.per_device_eval_batch_size, drop_last=False),
+			batch_size=None,
+			num_workers=self.args.dataloader_num_workers,
+			pin_memory=self.args.dataloader_pin_memory,
+			persistent_workers=True,
+			prefetch_factor=self.args.dataloader_prefetch_factor,
+		)
+
 if __name__ == '__main__':
 	device = 'cuda' if torch.cuda.is_available() else 'cpu'
 	warnings.filterwarnings(action='ignore')
@@ -283,25 +324,20 @@ if __name__ == '__main__':
 		'num_attention_heads': n_heads,
 		'vocab_size': vocab_size
 	}
-	print (llama_config_kwargs)
+
 	# Initializing a LLaMA model
 	configuration = LlamaConfig(**llama_config_kwargs)
 	embed_comparison = 32
-
-	# loads a pretrained (on FineWeb) CLM model
-	#model = LlamaForCausalLM(configuration)
-	#load_model(model, f"{checkpoint_root}/fineweb_training/fineweb_llama_n16_h4_b32/checkpoint-200000/model.safetensors")
-	#encoder = model.model #LlamaModel object
 	
 	decoder_layers = 8
 	decoder_dim = 1024
 	decoder_config_kwargs = { 
-                'hidden_size':decoder_dim,
-                'intermediate_size': 4*dim,
-                'num_hidden_layers': decoder_layers,
-                'num_attention_heads': n_heads,
-                'vocab_size': vocab_size
-        }
+				'hidden_size':decoder_dim,
+				'intermediate_size': 4*dim,
+				'num_hidden_layers': decoder_layers,
+				'num_attention_heads': n_heads,
+				'vocab_size': vocab_size
+		}
 	decoder_config = LlamaConfig(**decoder_config_kwargs)
 	decoder_model = AbbreviatedModel(LlamaForCausalLM(configuration), tokenized_length=embed_comparison)
 	#autoencoder = UnrolledAutoencodingTransformer(vocab_size, dim, encoder, decoder_model, tokenized_length=tokenized_length, compression=1, freeze_encoder=False)
@@ -316,6 +352,7 @@ if __name__ == '__main__':
 	original_encoder = autoencoder.state_dict()
 	load_model(autoencoder, '/home/bbadger/Desktop/fineweb_autoencoding_transformer_512c1_d512_n8_c256_b32x4/checkpoint-200000/model.safetensors')
 	decoder = LlamaModel(decoder_config)
+
 	similar_data = False
 	mutate_data = False
 	model = RetrievalAutoencoderTransformer(autoencoder, 
@@ -336,6 +373,7 @@ if __name__ == '__main__':
 	rank = int(os.environ["RANK"])
 	world_size = int(os.environ["WORLD_SIZE"])
 	autoencoder = torch.compile(autoencoder).to(rank)
+
 	train_dataset = load_from_disk(train_path).take(1000000).map(half_data, batched=False, num_proc=16).map(embed_data, batched=True, batch_size=256) # 1000000
 	test_dataset = load_from_disk(test_path).take(50000).map(half_data, batched=False, num_proc=16).map(embed_data, batched=True, batch_size=256)
 	
@@ -343,6 +381,7 @@ if __name__ == '__main__':
 	train_dataset = train_dataset.with_format("torch", columns=["input_ids", "embeddings"], output_all_columns=False)
 	test_dataset = test_dataset.cast_column("embeddings", Sequence(Value("float32"), length=512))
 	test_dataset = test_dataset.with_format("torch", columns=["input_ids", "embeddings"], output_all_columns=False)
+
 	if similar_data:
 		train_dataset.add_faiss_index(column="embeddings", metric_type=faiss.METRIC_INNER_PRODUCT, string_factory="HNSW32")
 		test_dataset.add_faiss_index(column="embeddings", metric_type=faiss.METRIC_INNER_PRODUCT, string_factory="HNSW32")
@@ -363,7 +402,7 @@ if __name__ == '__main__':
 	output_dir = f'{checkpoint_root}/fineweb_curricumul_alltrain_unfrozenauto_{ngram}gram_decoder_e32\
 _{decoder_dim}\
 _n{decoder_layers}\
-_c{tokenized_length}_b{batch_size}x{n_devices}x2'
+_c{tokenized_length}_b{batch_size}x{n_devices}x1'
 
 	training_arguments = transformers.TrainingArguments(
 		num_train_epochs=2,
@@ -390,46 +429,6 @@ _c{tokenized_length}_b{batch_size}x{n_devices}x2'
 		dataloader_persistent_workers=True
 	)
 
-	class RepeatSampler(Sampler):
-	    """Yields the base sampler's indices n_repeats times."""
-	    def __init__(self, base, n_repeats):
-	        self.base, self.n = base, n_repeats
-	    def __iter__(self):
-	        for _ in range(self.n):
-	            yield from self.base
-	    def __len__(self):
-	        return len(self.base) * self.n
-
-	class BatchedTrainer(Trainer):
-	    def get_train_dataloader(self):
-	        ds = self.train_dataset
-	        sampler = DistributedSampler(
-	            ds, num_replicas=self.args.world_size, rank=self.args.process_index,
-	            shuffle=True, seed=self.args.seed,
-	        )
-	        return DataLoader(
-	            ds,
-	            sampler=BatchSampler(sampler, self.args.per_device_train_batch_size, drop_last=True),
-	            batch_size=None,
-	            num_workers=self.args.dataloader_num_workers,
-	            pin_memory=self.args.dataloader_pin_memory,
-	            prefetch_factor=self.args.dataloader_prefetch_factor,
-	            persistent_workers=self.args.dataloader_persistent_workers,
-	        )
-	    def __get_eval_dataloader(self, eval_dataset=None):
-		    ds = eval_dataset if eval_dataset is not None else self.eval_dataset
-		    base = DistributedSampler(ds, num_replicas=self.args.world_size,
-		                              rank=self.args.process_index, shuffle=False)
-		    sampler = RepeatSampler(base, n_repeats=50)
-		    return DataLoader(
-		        ds,
-		        sampler=BatchSampler(sampler, self.args.per_device_eval_batch_size, drop_last=False),
-		        batch_size=None,
-		        num_workers=self.args.dataloader_num_workers,
-		        pin_memory=self.args.dataloader_pin_memory,
-		        persistent_workers=True,
-		        prefetch_factor=self.args.dataloader_prefetch_factor,
-		    )
 
 	trainer = BatchedTrainer(
 		model=model,

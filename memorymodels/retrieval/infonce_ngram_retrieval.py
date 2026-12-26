@@ -20,7 +20,7 @@ from .accuracy import infonce_accuracy, preprocess_embeddings_for_metrics
 
 class RetrievalTransformer(nn.Module):
 
-	def __init__(self, model, pad_token_id=1, padding_side='right', ngram_size=7):
+	def __init__(self, model, pad_token_id=1, padding_side='right', ngram_size=7, mutate_input='permutation'):
 		super().__init__()
 		self.model = model.model if isinstance(model, LlamaForCausalLM) else model
 		self.ngram_size = ngram_size
@@ -41,20 +41,20 @@ class RetrievalTransformer(nn.Module):
 		
 		sample = input_ids[matching_index]
 		samples = sample.repeat(input_ids.shape[0], 1)
-		unique_tokens = 1
-		
-		# random insertion into ngram
-		#samples[:, ngram_index:ngram_index+unique_tokens] = torch.randint(1000, 6000, (input_ids.shape[0],unique_tokens))
-		
-		# random permutations of ngram
-		indices = torch.rand((input_ids.shape[0], self.ngram_size)).argsort(dim=1).to(sample.device)
 
-		samples[:, ngram_index:ngram_index+self.ngram_size] = torch.gather(samples[:, ngram_index:ngram_index+self.ngram_size], dim=1, index=indices)
-		print (tokenizer.batch_decode(samples[:, ngram_index:ngram_index+self.ngram_size]))
-	
-		# reassign query ngram
-		sample_ngram = samples[matching_index, ngram_index:ngram_index + self.ngram_size] 
-		input_ids = samples.to(input_ids.device).to(input_ids.dtype)
+		if mutate_input:
+			if mutate_input == 'insertion':
+				unique_tokens = 1
+				# random insertion into ngram
+				samples[:, ngram_index:ngram_index+unique_tokens] = torch.randint(1000, 6000, (input_ids.shape[0],unique_tokens))
+			elif mutate_input == 'permutation':
+				# random permutations of ngram
+				indices = torch.rand((input_ids.shape[0], self.ngram_size)).argsort(dim=1).to(sample.device)
+				samples[:, ngram_index:ngram_index+self.ngram_size] = torch.gather(samples[:, ngram_index:ngram_index+self.ngram_size], dim=1, index=indices)
+			
+				# reassign query ngram
+				sample_ngram = samples[matching_index, ngram_index:ngram_index + self.ngram_size] 
+				input_ids = samples.to(input_ids.device).to(input_ids.dtype)
 		
 		pad_ngram = (torch.ones(input_ids.shape[1] - self.ngram_size) * self.pad_token_id).to(torch.long).to(input_ids.device)
 		pad_attention = torch.zeros
@@ -79,12 +79,16 @@ class RetrievalAutoencoderTransformer(nn.Module):
 
 	def __init__(self, model, pad_token_id=1, padding_side='right', ngram_size=7):
 		super().__init__()
-		if not isinstance(model.encoder, LlamaModel):
+		if isinstance(model, LlamaForCausalLM):
 			self.wte = model.wte
+			self.model = model.modl
 		else:
-			self.wte = None
+			if not isinstance(model.encoder, LlamaModel):
+				self.wte = model.wte
+			else:
+				self.wte = None
+				self.model = model.encoder
 
-		self.model = model.encoder 
 		self.ngram_size = ngram_size
 		self.pad_token_id = pad_token_id
 		self.padding_side = padding_side
@@ -157,6 +161,11 @@ def infoNCEloss(output, matching_index=None, embedding_index=-2, temp=0.02):
 	loss = -torch.sum(torch.log(codists / (codists + nondists)))
 	return loss
 
+def half_data(example):
+    example['input_ids'] = example['input_ids'][256:]
+    if 'attention_mask' in example:
+        example['attention_mask'] = example['attention_mask'][256:]
+    return example
 
 if __name__ == '__main__':
 	device = 'cuda' if torch.cuda.is_available() else 'cpu'
@@ -195,20 +204,13 @@ if __name__ == '__main__':
 	configuration = LlamaConfig(**llama_config_kwargs)
 
 	# loads a pretrained (on FineWeb) CLM model
-	#model = LlamaForCausalLM(configuration)
-	#load_model(model, f"{checkpoint_root}/fineweb_training/fineweb_llama_n16_h4_b32/checkpoint-200000/model.safetensors")
-
-	#model = VariableMemoryTransformer(vocab_size, 512, 512, n_layers, n_context, n_heads=n_heads, n_chunks=4, fixed_memory=True, frozen_encoder=None, no_memory=False, copy=True, blank_copy=False)
-
-	#load_model(model, f"{checkpoint_root}/fineweb_copy_memtrans_c256x4_512c1_d512_n16_c256_b8x4x2/checkpoint-100000/model.safetensors")
-
-	#model = RetrievalTransformer(model.encoder, ngram_size=ngram, padding_side='right', pad_token_id=tokenizer.pad_token_id)
 	model = LlamaForCausalLM(configuration)
 	load_model(model, f"{checkpoint_root}/fineweb_training/fineweb_llama_n16_h4_b32/checkpoint-200000/model.safetensors")
 	model = RetrievalTransformer(model, ngram_size=ngram, padding_side='right', pad_token_id=tokenizer.pad_token_id)
 
 	train_path = f"{data_root}/fineweb-edu-tokenized-train-lpad-c512"
 	test_path = f"{data_root}/fineweb-edu-tokenized-test-lpad-c512"
+
 	# datasets.config.IN_MEMORY_MAX_SIZE = 1e9
 	# train_dataset = load_from_disk(train_path)
 	# test_dataset = load_from_disk(test_path)
@@ -219,11 +221,6 @@ if __name__ == '__main__':
 	#load_model(autoencoder, '/home/bbadger/Desktop/fineweb_autoencoding_transformer_512c1_d512_n8_c256_b32x4/checkpoint-200000/model.safetensors')
 	#model = RetrievalAutoencoderTransformer(autoencoder, ngram_size=ngram, padding_side='right', pad_token_id=tokenizer.pad_token_id)
 
-	def half_data(example):
-	    example['input_ids'] = example['input_ids'][256:]
-	    if 'attention_mask' in example:
-	        example['attention_mask'] = example['attention_mask'][256:]
-	    return example
 
 	datasets.config.IN_MEMORY_MAX_SIZE = 1e9 
 	train_dataset = load_from_disk(train_path).map(half_data, batched=False, num_proc=16)
@@ -262,8 +259,8 @@ _c{tokenized_length}_b32x{n_devices}'
 		overwrite_output_dir=True,
 		save_safetensors=True,
 		max_steps=200000,
-                report_to='none',
-		#torch_compile=True
+        report_to='none',
+	#	torch_compile=True
 	)
 
 	trainer = transformers.Trainer(

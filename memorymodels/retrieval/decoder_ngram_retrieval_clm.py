@@ -235,8 +235,8 @@ if __name__ == '__main__':
         }
 	decoder_config = LlamaConfig(**decoder_config_kwargs)
 
-	train_path = f"{data_root}/finemath-4-tokenized-train-lpad-c512"
-	test_path = f"{data_root}/finemath-4-tokenized-test-lpad-c512"
+	train_path = f"{data_root}/finemath-4-tokenized-train-c512-lpad-8k" 
+	test_path = f"{data_root}/finemath-4-tokenized-test-c512-lpad-8k"
 	# datasets.config.IN_MEMORY_MAX_SIZE = 1e9
 	# train_dataset = load_from_disk(train_path)
 	# test_dataset = load_from_disk(test_path)
@@ -264,7 +264,7 @@ if __name__ == '__main__':
 	rank = int(os.environ["RANK"])
 	world_size = int(os.environ["WORLD_SIZE"])
 	autoencoder = torch.compile(autoencoder).to(rank)
-	train_dataset = load_from_disk(train_path).take(1000000).map(half_data, batched=False, num_proc=16).map(embed_data, batched=True, batch_size=256) # 1000000
+	train_dataset = load_from_disk(train_path).take(20000).map(half_data, batched=False, num_proc=16).map(embed_data, batched=True, batch_size=256) # 1000000
 	test_dataset = load_from_disk(test_path).take(50000).map(half_data, batched=False, num_proc=16).map(embed_data, batched=True, batch_size=256)
 
 	train_dataset = train_dataset.cast_column("embeddings", Sequence(Value("float32"), length=512))	

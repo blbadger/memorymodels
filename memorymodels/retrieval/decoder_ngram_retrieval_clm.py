@@ -217,7 +217,7 @@ if __name__ == '__main__':
 	print (llama_config_kwargs)
 	# Initializing a LLaMA model
 	configuration = LlamaConfig(**llama_config_kwargs)
-	embed_comparison = 128
+	embed_comparison = 32
 
 	# loads a pretrained (on FineWeb) CLM model
 	model = LlamaForCausalLM(configuration)
@@ -257,7 +257,8 @@ if __name__ == '__main__':
 		freeze_encoder=False, 
 		train_embedder=False, 
 		similar_data=similar_data,
-		mutate_data=mutate_data
+		mutate_data=mutate_data,
+		train_dataset=train_dataset
 	)
 
 	datasets.config.IN_MEMORY_MAX_SIZE = 10 * 1024**3
@@ -265,7 +266,7 @@ if __name__ == '__main__':
 	world_size = int(os.environ["WORLD_SIZE"])
 	autoencoder = torch.compile(autoencoder).to(rank)
 	train_dataset = load_from_disk(train_path).take(20000).map(half_data, batched=False, num_proc=16).map(embed_data, batched=True, batch_size=256) # 1000000
-	test_dataset = load_from_disk(test_path).take(50000).map(half_data, batched=False, num_proc=16).map(embed_data, batched=True, batch_size=256)
+	test_dataset = load_from_disk(test_path).take(5000).map(half_data, batched=False, num_proc=16).map(embed_data, batched=True, batch_size=256)
 
 	train_dataset = train_dataset.cast_column("embeddings", Sequence(Value("float32"), length=512))	
 	train_dataset = train_dataset.with_format("torch", columns=["embeddings", "input_ids"], output_all_columns=False)

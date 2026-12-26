@@ -82,7 +82,8 @@ class RetrievalAutoencoderTransformer(nn.Module):
 		freeze_encoder=True, 
 		train_embedder=False, 
 		similar_data=False,
-		mutate_data=False
+		mutate_data=False,
+		train_dataset=None
 		):
 		super().__init__()
 		if not isinstance(model.encoder, LlamaModel):
@@ -115,6 +116,7 @@ class RetrievalAutoencoderTransformer(nn.Module):
 		self.train_embedder = train_embedder
 		self.similar_data = similar_data
 		self.mutate_data = mutate_data
+		self.train_dataset = train_dataset
 
 	def select_ngram(self, input_ids):
 		# expects inputs to be of shape [b, t]
@@ -145,7 +147,7 @@ class RetrievalAutoencoderTransformer(nn.Module):
 			# Form a dataset of similar inputs
 			if self.similar_data:
 				batch_size = microbatch.shape[0]
-				_, examples = train_dataset.get_nearest_examples("embeddings", embeddings[0].cpu().numpy(), self.embed_comparison-1)
+				_, examples = self.train_dataset.get_nearest_examples("embeddings", embeddings[0].cpu().numpy(), self.embed_comparison-1)
 				microbatch[1:] = torch.tensor(examples['input_ids']).to(input_ids.device).to(input_ids.dtype)
 				embeddings[n*self.embed_comparison+1:n*self.embed_comparison+self.embed_comparison, :] = torch.tensor(examples['embeddings']).to(embeddings.dtype).to(embeddings.device)
 				microbatch_labels = torch.tensor(examples['input_ids'])
@@ -294,7 +296,8 @@ if __name__ == '__main__':
 		freeze_encoder=False, 
 		train_embedder=False, 
 		similar_data=similar_data,
-		mutate_data=mutate_data
+		mutate_data=mutate_data,
+		train_dataset=train_dataset
 	)
 
 	datasets.config.IN_MEMORY_MAX_SIZE = 10 * 1024**3
@@ -306,7 +309,7 @@ if __name__ == '__main__':
 
 	train_dataset = train_dataset.cast_column("embeddings", Sequence(Value("float32"), length=512))	
 	train_dataset = train_dataset.with_format("torch", columns=["embeddings", "input_ids"], output_all_columns=False)
-	test_dataset = test_dataset.cast_column("embeddings", Sequence(Value("float32"), length=512))	
+	test_dataset = test_dataset.cast_column("embeddings", Sequence(Value("float32"), length=512))
 	test_dataset = test_dataset.with_format("torch", columns=["embeddings", "input_ids"], output_all_columns=False)
 	if similar_data:
 		train_dataset.add_faiss_index(column="embeddings", metric_type=faiss.METRIC_INNER_PRODUCT, string_factory="HNSW32")

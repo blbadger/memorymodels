@@ -246,7 +246,9 @@ if __name__ == '__main__':
 	rank = int(os.environ["RANK"])
 	world_size = int(os.environ["WORLD_SIZE"])
 	autoencoder = torch.compile(autoencoder).to(rank)
-	datasets.config.IN_MEMORY_MAX_SIZE = 10 * 1024**3
+	datasets.config.IN_MEMORY_MAX_SIZE = 10 * 1024**
+	similar_data = True
+	mutate_data = False
 
 	train_dataset = load_from_disk(train_path).take(20000).map(half_data, batched=False, num_proc=16).map(embed_data, batched=True, batch_size=256) # 1000000
 	test_dataset = load_from_disk(test_path).take(5000).map(half_data, batched=False, num_proc=16).map(embed_data, batched=True, batch_size=256)
@@ -260,8 +262,6 @@ if __name__ == '__main__':
 		train_dataset.add_faiss_index(column="embeddings", metric_type=faiss.METRIC_INNER_PRODUCT, string_factory="HNSW32")
 		test_dataset.add_faiss_index(column="embeddings", metric_type=faiss.METRIC_INNER_PRODUCT, string_factory="HNSW32")
 
-	similar_data = True
-	mutate_data = False
 	model = RetrievalAutoencoderTransformer(autoencoder, 
 		encoder_dim=dim, 
 		decoder_dim=decoder_dim, 

@@ -243,7 +243,11 @@ if __name__ == '__main__':
 	decoder = LlamaModel(decoder_config)
 	decoder_model = AbbreviatedModel(LlamaForCausalLM(configuration), tokenized_length=embed_comparison)
 	autoencoder = UnrolledAutoencodingTransformer(vocab_size, dim, encoder, decoder_model, tokenized_length=tokenized_length, compression=1, freeze_encoder=False)
-	
+	rank = int(os.environ["RANK"])
+	world_size = int(os.environ["WORLD_SIZE"])
+	autoencoder = torch.compile(autoencoder).to(rank)
+	datasets.config.IN_MEMORY_MAX_SIZE = 10 * 1024**3
+
 	train_dataset = load_from_disk(train_path).take(20000).map(half_data, batched=False, num_proc=16).map(embed_data, batched=True, batch_size=256) # 1000000
 	test_dataset = load_from_disk(test_path).take(5000).map(half_data, batched=False, num_proc=16).map(embed_data, batched=True, batch_size=256)
 
@@ -272,11 +276,6 @@ if __name__ == '__main__':
 		mutate_data=mutate_data,
 		train_dataset=train_dataset
 	)
-
-	datasets.config.IN_MEMORY_MAX_SIZE = 10 * 1024**3
-	rank = int(os.environ["RANK"])
-	world_size = int(os.environ["WORLD_SIZE"])
-	autoencoder = torch.compile(autoencoder).to(rank)
 
 	print ('dataset loaded and processed')
 	tokenizer.pad_token = tokenizer.eos_token

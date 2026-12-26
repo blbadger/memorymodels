@@ -246,7 +246,8 @@ if __name__ == '__main__':
 	rank = int(os.environ["RANK"])
 	world_size = int(os.environ["WORLD_SIZE"])
 	autoencoder = torch.compile(autoencoder).to(rank)
-	datasets.config.IN_MEMORY_MAX_SIZE = 10 * 1024**
+	datasets.config.IN_MEMORY_MAX_SIZE = 10 * 1024**3
+	
 	similar_data = True
 	mutate_data = False
 

@@ -32,12 +32,28 @@ class RetrievalTransformer(nn.Module):
 		sample_index = random.randint(1, input_ids.shape[0]-1) # the first sample will be replaced with the input
 		ngram_index = random.randint(0, input_ids.shape[1] - self.ngram_size)
 		sample_ngram = input_ids[sample_index, ngram_index: ngram_index + self.ngram_size]
-		return sample_index, sample_ngram
+		return sample_index, sample_ngram, ngram_index
 
 	def forward(self, input_ids, attention_mask, labels=None, **kwargs):
 		if input_ids.dim() > 2:
 			input_ids = input_ids.squeeze(0) # p b t -> b t
-		matching_index, sample_ngram = self.select_ngram(input_ids)
+		matching_index, sample_ngram, ngram_index = self.select_ngram(input_ids)
+		
+		sample = input_ids[matching_index]
+		samples = sample.repeat(input_ids.shape[0], 1)
+		unique_tokens = 1
+		
+		# random insertion into ngram
+		#samples[:, ngram_index:ngram_index+unique_tokens] = torch.randint(1000, 6000, (input_ids.shape[0],unique_tokens))
+		
+		# random permutations of ngram
+		indices = torch.rand((input_ids.shape[0], self.ngram_size)).argsort(dim=1).to(sample.device)
+		samples[:, ngram_index:ngram_index+self.ngram_size] = torch.gather(samples[:, ngram_index:ngram_index+self.ngram_size], dim=1, index=indices)
+		
+		# reassign query ngram
+		sample_ngram = samples[matching_index, ngram_index:ngram_index + self.ngram_size] 
+		input_ids = samples.to(input_ids.device).to(input_ids.dtype)
+		
 		pad_ngram = (torch.ones(input_ids.shape[1] - self.ngram_size) * self.pad_token_id).to(torch.long).to(input_ids.device)
 		pad_attention = torch.zeros
 		if self.padding_side == 'right':
@@ -159,7 +175,7 @@ if __name__ == '__main__':
 
 	tokenized_length = 256
 	dim = 512
-	n_layers = 8
+	n_layers = 16
 	n_heads = 4
 	n_context = tokenized_length
 	ngram = 7
@@ -185,18 +201,22 @@ if __name__ == '__main__':
 	#load_model(model, f"{checkpoint_root}/fineweb_copy_memtrans_c256x4_512c1_d512_n16_c256_b8x4x2/checkpoint-100000/model.safetensors")
 
 	#model = RetrievalTransformer(model.encoder, ngram_size=ngram, padding_side='right', pad_token_id=tokenizer.pad_token_id)
+	model = LlamaForCausalLM(configuration)
+	load_model(model, f"{checkpoint_root}/fineweb_training/fineweb_llama_n16_h4_b32/checkpoint-200000/model.safetensors")
+	model = RetrievalTransformer(model, ngram_size=ngram, padding_side='right', pad_token_id=tokenizer.pad_token_id)
+
 
 	train_path = f"{data_root}/fineweb-edu-tokenized-train-lpad-c512"
 	test_path = f"{data_root}/fineweb-edu-tokenized-test-lpad-c512"
 	# datasets.config.IN_MEMORY_MAX_SIZE = 1e9
 	# train_dataset = load_from_disk(train_path)
 	# test_dataset = load_from_disk(test_path)
-	decoder_dim=512
-	encoder_model = AbbreviatedModel(LlamaForCausalLM(configuration), tokenized_length=tokenized_length)
-	decoder_model = AbbreviatedModel(LlamaForCausalLM(configuration), tokenized_length=tokenized_length)
-	autoencoder = UnrolledAutoencodingTransformer(vocab_size, decoder_dim, encoder_model, decoder_model, tokenized_length=tokenized_length, compression=1, freeze_encoder=False)
-	load_model(autoencoder, '/home/bbadger/Desktop/fineweb_autoencoding_transformer_512c1_d512_n8_c256_b32x4/checkpoint-200000/model.safetensors')
-	model = RetrievalAutoencoderTransformer(autoencoder, ngram_size=ngram, padding_side='right', pad_token_id=tokenizer.pad_token_id)
+	#decoder_dim=512
+	#encoder_model = AbbreviatedModel(LlamaForCausalLM(configuration), tokenized_length=tokenized_length)
+	#decoder_model = AbbreviatedModel(LlamaForCausalLM(configuration), tokenized_length=tokenized_length)
+	#autoencoder = UnrolledAutoencodingTransformer(vocab_size, decoder_dim, encoder_model, decoder_model, tokenized_length=tokenized_length, compression=1, freeze_encoder=False)
+	#load_model(autoencoder, '/home/bbadger/Desktop/fineweb_autoencoding_transformer_512c1_d512_n8_c256_b32x4/checkpoint-200000/model.safetensors')
+	#model = RetrievalAutoencoderTransformer(autoencoder, ngram_size=ngram, padding_side='right', pad_token_id=tokenizer.pad_token_id)
 
 	def half_data(example):
 	    example['input_ids'] = example['input_ids'][256:]
@@ -211,7 +231,7 @@ if __name__ == '__main__':
 	tokenizer.pad_token = tokenizer.eos_token
 	pad_token = int(tokenizer.encode(tokenizer.pad_token)[-1])
 
-	batch_size = 32
+	batch_size = 128
 	n_devices = 4
 
 	# get number of devices (assumes that all visible devices are used for training)
@@ -219,10 +239,10 @@ if __name__ == '__main__':
 	    n_devices = torch.cuda.device_count()
 
 	# descriptive name for output
-	output_dir = f'{checkpoint_root}/fineweb_pretrainedauto_{ngram}gram_infonce\
+	output_dir = f'{checkpoint_root}/fineweb_pretrainedclm_{ngram}gram_infonce\
 _{dim}\
 _n{n_layers}\
-_c{tokenized_length}_b{batch_size}x{n_devices}'
+_c{tokenized_length}_b32x{n_devices}'
 
 	training_arguments = transformers.TrainingArguments(
 		num_train_epochs=2,
@@ -251,8 +271,8 @@ _c{tokenized_length}_b{batch_size}x{n_devices}'
 		eval_dataset=test_dataset,
 		args=training_arguments,
 		data_collator=transformers.DataCollatorForLanguageModeling(tokenizer, mlm=False),
-		#compute_metrics = infonce_accuracy,
-		#preprocess_logits_for_metrics=preprocess_embeddings_for_metrics
+#		compute_metrics = infonce_accuracy,
+#		preprocess_logits_for_metrics=preprocess_embeddings_for_metrics
 	)
 
 	trainer.train(output_dir + '/checkpoint-200000')

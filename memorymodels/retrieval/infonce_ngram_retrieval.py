@@ -231,7 +231,7 @@ if __name__ == '__main__':
 	tokenizer.pad_token = tokenizer.eos_token
 	pad_token = int(tokenizer.encode(tokenizer.pad_token)[-1])
 
-	batch_size = 128
+	batch_size = 32
 	n_devices = 4
 
 	# get number of devices (assumes that all visible devices are used for training)
@@ -239,7 +239,7 @@ if __name__ == '__main__':
 	    n_devices = torch.cuda.device_count()
 
 	# descriptive name for output
-	output_dir = f'{checkpoint_root}/fineweb_pretrainedclm_{ngram}gram_infonce\
+	output_dir = f'{checkpoint_root}/fineweb_pretrainedclm_{ngram}gram_permuted_infonce\
 _{dim}\
 _n{n_layers}\
 _c{tokenized_length}_b32x{n_devices}'

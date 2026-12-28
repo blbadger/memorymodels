@@ -41,7 +41,7 @@ class RetrievalTransformer(nn.Module):
 
 	def select_ngram(self, input_ids):
 		# expects inputs to be of shape [b, t]
-		sample_index = random.randint(1, input_ids.shape[0]-1) # the first sample will be replaced with the input embedding
+		cumul_alltrain_unfrozenauto_7gram_decoder_e32_1024_n1_c256_b4x4x2rample_index = random.randint(1, input_ids.shape[0]-1) # the first sample will be replaced with the input embedding
 		ngram_index = random.randint(0, input_ids.shape[1] - self.ngram_size)
 		sample_ngram = input_ids[sample_index, ngram_index: ngram_index + self.ngram_size]
 		return sample_index, sample_ngram, ngram_index
@@ -136,11 +136,22 @@ class RetrievalAutoencoderTransformer(nn.Module):
 		input_ids = torch.where(mask, random_tokens, input_ids) 
 		return input_ids
 	
-	def mutate_inputs(self, input_ids, matching_index, sample_ngram, sample_index, ngram_index):
+	def mutate_inputs(self, input_ids, matching_index, sample_ngram, sample_index, ngram_index, permute_ngram=True):
                 sample = input_ids[matching_index]
                 samples = sample.repeat(input_ids.shape[0], 1)
-                samples[:, ngram_index + 1] = torch.randint(1000, 6000, (input_ids.shape[0],))
-                samples[matching_index, ngram_index:ngram_index + self.ngram_size] = sample_ngram # original ngram
+                unique_tokens = 1 
+    
+                # random insertion into ngram
+                if not permute_ngram:
+                        samples[:, ngram_index:ngram_index+unique_tokens] = torch.randint(1000, 6000, (input_ids.shape[0],unique_tokens))
+  
+                # random permutations of ngram
+                else:
+                        indices = torch.rand((input_ids.shape[0], self.ngram_size)).argsort(dim=1).to(sample.device)
+                        samples[:, ngram_index:ngram_index+self.ngram_size] = torch.gather(samples[:, ngram_index:ngram_index+self.ngram_size], dim=1, index=indices)
+    
+                # reassign query ngram
+                sample_ngram = samples[matching_index, ngram_index:ngram_index + self.ngram_size] 
                 input_ids = samples.to(input_ids.device).to(input_ids.dtype)
                 return input_ids
  
@@ -173,6 +184,8 @@ class RetrievalAutoencoderTransformer(nn.Module):
 				input_ids = self.mutate_inputs(microbatch, matching_index, sample_ngram, sample_index, ngram_index) 
 				with torch.no_grad():
 					embeddings = self.encoder(self.wte(microbatch))[:, -1, :]
+				all_embeddings.append(embeddings)
+
 			if self.pad_ngram:
 				pad_ngram = (torch.ones(input_ids.shape[1] - self.ngram_size) * self.pad_token_id).to(torch.long).to(input_ids.device)
 				if self.padding_side == 'right':
@@ -195,7 +208,7 @@ class RetrievalAutoencoderTransformer(nn.Module):
 		sample_embeddings = self.encoder(all_ngrams) if isinstance(self.encoder, AbbreviatedModel) else self.encoder(all_ngrams).last_hidden_state
 		sample_embeddings = sample_embeddings[:, -1, :] 
 		embedding_swap_indices = [n*self.embed_comparison for n in range(n_microbatches)]
-		if self.train_embedder:
+		if all_embeddings:
 			embeddings = torch.cat((all_embeddings), dim=0).to(input_ids.device)
 		embeddings[embedding_swap_indices] = sample_embeddings
 		
@@ -280,7 +293,7 @@ if __name__ == '__main__':
 	#load_model(model, f"{checkpoint_root}/fineweb_training/fineweb_llama_n16_h4_b32/checkpoint-200000/model.safetensors")
 	#encoder = model.model #LlamaModel object
 	
-	decoder_layers = 1
+	decoder_layers = 8
 	decoder_dim = 1024
 	decoder_config_kwargs = { 
                 'hidden_size':decoder_dim,
@@ -293,8 +306,8 @@ if __name__ == '__main__':
 	decoder_model = AbbreviatedModel(LlamaForCausalLM(configuration), tokenized_length=embed_comparison)
 	#autoencoder = UnrolledAutoencodingTransformer(vocab_size, dim, encoder, decoder_model, tokenized_length=tokenized_length, compression=1, freeze_encoder=False)
 
-	train_path = f"{data_root}/finemath-4-tokenized-train-c512-lpad-8k" 
-	test_path = f"{data_root}/finemath-4-tokenized-test-c512-lpad-8k"
+	train_path = f"{data_root}/fineweb-edu-tokenized-train-lpad-c512" 
+	test_path = f"{data_root}/fineweb-edu-tokenized-train-lpad-c512"
 
 	dim = 512
 	encoder_model = AbbreviatedModel(LlamaForCausalLM(configuration), tokenized_length=tokenized_length)
@@ -347,7 +360,7 @@ if __name__ == '__main__':
 		n_devices = torch.cuda.device_count()
 
 	# descriptive name for output
-	output_dir = f'{checkpoint_root}/finemath_curricumul_alltrain_unfrozenauto_{ngram}gram_decoder_e32\
+	output_dir = f'{checkpoint_root}/fineweb_curricumul_alltrain_unfrozenauto_{ngram}gram_decoder_e32\
 _{decoder_dim}\
 _n{decoder_layers}\
 _c{tokenized_length}_b{batch_size}x{n_devices}x2'
@@ -418,7 +431,7 @@ _c{tokenized_length}_b{batch_size}x{n_devices}x2'
 		        prefetch_factor=self.args.dataloader_prefetch_factor,
 		    )
 
-	trainer =BatchedTrainer(
+	trainer = BatchedTrainer(
 		model=model,
 		train_dataset=train_dataset,
 		eval_dataset=test_dataset,

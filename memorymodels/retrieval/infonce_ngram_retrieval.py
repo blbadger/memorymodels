@@ -48,8 +48,10 @@ class RetrievalTransformer(nn.Module):
 		
 		# random permutations of ngram
 		indices = torch.rand((input_ids.shape[0], self.ngram_size)).argsort(dim=1).to(sample.device)
+
 		samples[:, ngram_index:ngram_index+self.ngram_size] = torch.gather(samples[:, ngram_index:ngram_index+self.ngram_size], dim=1, index=indices)
-		
+		print (tokenizer.batch_decode(samples[:, ngram_index:ngram_index+self.ngram_size]))
+	
 		# reassign query ngram
 		sample_ngram = samples[matching_index, ngram_index:ngram_index + self.ngram_size] 
 		input_ids = samples.to(input_ids.device).to(input_ids.dtype)
@@ -205,7 +207,6 @@ if __name__ == '__main__':
 	load_model(model, f"{checkpoint_root}/fineweb_training/fineweb_llama_n16_h4_b32/checkpoint-200000/model.safetensors")
 	model = RetrievalTransformer(model, ngram_size=ngram, padding_side='right', pad_token_id=tokenizer.pad_token_id)
 
-
 	train_path = f"{data_root}/fineweb-edu-tokenized-train-lpad-c512"
 	test_path = f"{data_root}/fineweb-edu-tokenized-test-lpad-c512"
 	# datasets.config.IN_MEMORY_MAX_SIZE = 1e9
@@ -225,7 +226,7 @@ if __name__ == '__main__':
 	    return example
 
 	datasets.config.IN_MEMORY_MAX_SIZE = 1e9 
-	train_dataset = load_from_disk(train_path).take(100).map(half_data, batched=False, num_proc=16)
+	train_dataset = load_from_disk(train_path).map(half_data, batched=False, num_proc=16)
 	test_dataset = load_from_disk(test_path).map(half_data, batched=False, num_proc=16)
 
 	tokenizer.pad_token = tokenizer.eos_token
@@ -251,7 +252,7 @@ _c{tokenized_length}_b32x{n_devices}'
 		warmup_steps=50,
 		eval_steps=1000,
 		save_steps=10000,
-		logging_steps=50,
+		logging_steps=500,
 		gradient_accumulation_steps=1,
 		learning_rate=1e-4,
 		fp16=True,
@@ -262,7 +263,7 @@ _c{tokenized_length}_b32x{n_devices}'
 		save_safetensors=True,
 		max_steps=200000,
                 report_to='none',
-	#	torch_compile=True
+		#torch_compile=True
 	)
 
 	trainer = transformers.Trainer(
@@ -275,5 +276,5 @@ _c{tokenized_length}_b32x{n_devices}'
 #		preprocess_logits_for_metrics=preprocess_embeddings_for_metrics
 	)
 
-	trainer.train(output_dir + '/checkpoint-200000')
-	print (trainer.evaluate())
+	trainer.train()
+	#print (trainer.evaluate())

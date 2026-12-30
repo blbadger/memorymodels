@@ -26,6 +26,7 @@ class RetrievalTransformer(nn.Module):
 		self.ngram_size = ngram_size
 		self.pad_token_id = pad_token_id
 		self.padding_side=padding_side
+		self.mutate_input = mutate_input
 
 	def select_ngram(self, input_ids):
 		# expects inputs to be of shape [b, t]
@@ -42,12 +43,15 @@ class RetrievalTransformer(nn.Module):
 		sample = input_ids[matching_index]
 		samples = sample.repeat(input_ids.shape[0], 1)
 
-		if mutate_input:
-			if mutate_input == 'insertion':
+		# randomly mutate or don't mutate input
+		self.mutate_input = random.choice([None, 'swap'])
+
+		if self.mutate_input:
+			if self.mutate_input == 'insertion':
 				unique_tokens = 1
 				# random insertion into ngram
 				samples[:, ngram_index:ngram_index+unique_tokens] = torch.randint(1000, 6000, (input_ids.shape[0],unique_tokens))
-			elif mutate_input == 'permutation':
+			elif self.mutate_input == 'permutation':
 				# random permutations of ngram
 				indices = torch.rand((input_ids.shape[0], self.ngram_size)).argsort(dim=1).to(sample.device)
 				samples[:, ngram_index:ngram_index+self.ngram_size] = torch.gather(samples[:, ngram_index:ngram_index+self.ngram_size], dim=1, index=indices)
@@ -55,7 +59,18 @@ class RetrievalTransformer(nn.Module):
 				# reassign query ngram
 				sample_ngram = samples[matching_index, ngram_index:ngram_index + self.ngram_size] 
 				input_ids = samples.to(input_ids.device).to(input_ids.dtype)
-		
+			
+			elif self.mutate_input == 'swap':
+				indices = torch.rand((input_ids.shape[0])).argsort(dim=1).to(sample.device)
+				token_origin = samples[:, ngram_index+1]
+				destination_token = samples[:, indices]
+				samples[:, ngram_index+1] = destination_token
+				samples[:, indices] = token_origin
+				# reassign query ngram
+ 				sample_ngram = samples[matching_index, ngram_index:ngram_index + self.ngram_size] 
+ 				input_ids = samples.to(input_ids.device).to(input_ids.dtype)
+				
+
 		pad_ngram = (torch.ones(input_ids.shape[1] - self.ngram_size) * self.pad_token_id).to(torch.long).to(input_ids.device)
 		pad_attention = torch.zeros
 		if self.padding_side == 'right':
@@ -206,7 +221,7 @@ if __name__ == '__main__':
 	# loads a pretrained (on FineWeb) CLM model
 	model = LlamaForCausalLM(configuration)
 	load_model(model, f"{checkpoint_root}/fineweb_training/fineweb_llama_n16_h4_b32/checkpoint-200000/model.safetensors")
-	model = RetrievalTransformer(model, ngram_size=ngram, padding_side='right', pad_token_id=tokenizer.pad_token_id)
+	model = RetrievalTransformer(model, mutate_input='permutation', ngram_size=ngram, padding_side='right', pad_token_id=tokenizer.pad_token_id)
 
 	train_path = f"{data_root}/fineweb-edu-tokenized-train-lpad-c512"
 	test_path = f"{data_root}/fineweb-edu-tokenized-test-lpad-c512"
@@ -237,10 +252,10 @@ if __name__ == '__main__':
 	    n_devices = torch.cuda.device_count()
 
 	# descriptive name for output
-	output_dir = f'{checkpoint_root}/fineweb_pretrainedclm_{ngram}gram_permuted_infonce\
+	output_dir = f'{checkpoint_root}/fineweb_pretrainedclm_{ngram}gram_maybepermuted_infonce\
 _{dim}\
 _n{n_layers}\
-_c{tokenized_length}_b32x{n_devices}'
+_c{tokenized_length}_b{batch_size}x{n_devices}'
 
 	training_arguments = transformers.TrainingArguments(
 		num_train_epochs=2,
@@ -259,7 +274,7 @@ _c{tokenized_length}_b32x{n_devices}'
 		overwrite_output_dir=True,
 		save_safetensors=True,
 		max_steps=200000,
-        report_to='none',
+		report_to='none',
 	#	torch_compile=True
 	)
 
@@ -274,4 +289,4 @@ _c{tokenized_length}_b32x{n_devices}'
 	)
 
 	trainer.train()
-	#print (trainer.evaluate())
+	print (trainer.evaluate())

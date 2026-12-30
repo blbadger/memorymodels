@@ -56,7 +56,7 @@ configuration = LlamaConfig(**llama_config_kwargs)
 # loads a pretrained (on FineWeb) CLM model
 model = LlamaForCausalLM(configuration)
 model = RetrievalTransformer(model, ngram_size=ngram, padding_side='right', pad_token_id=tokenizer.pad_token_id)
-load_model(model, f"{checkpoint_root}/fineweb_pretrainedclm_7gram_permuted_infonce_512_n16_c256_b32x4/checkpoint-160000/model.safetensors")
+load_model(model, f"{checkpoint_root}/fineweb_pretrainedclm_7gram_maybepermuted_infonce_512_n16_c256_b32x4/checkpoint-200000/model.safetensors")
 
 # decoder spec
 dim = 512
@@ -73,7 +73,7 @@ llama_config_kwargs = {
     'vocab_size': vocab_size
 }
 # Initializing a LLaMA model
-configuration = LlamaConfig(**llama_config_kwargs)
+decoder_configuration = LlamaConfig(**llama_config_kwargs)
 decoder = LlamaModel(decoder_configuration)
 encoder = model.model # LlamaModel object
 autoencoder = UnrolledAutoencodingTransformer(
@@ -104,7 +104,7 @@ if torch.cuda.is_available():
     n_devices = torch.cuda.device_count()
 
 # descriptive name for output
-output_dir = f'{checkpoint_root}/fineweb_pretrainedclm_{ngram}gram_permuted_information\
+output_dir = f'{checkpoint_root}/fineweb_pretrainedclm_{ngram}gram_maybepermuted_information\
 _{dim}\
 _n{n_layers}\
 _c{tokenized_length}_b{batch_size}x{n_devices}'
@@ -118,7 +118,7 @@ training_arguments = transformers.TrainingArguments(
 	save_steps=10000,
 	logging_steps=500,
 	gradient_accumulation_steps=1,
-	learning_rate=1e-4,
+	learning_rate=2e-4,
 	fp16=True,
 	eval_strategy='steps',
 	output_dir=output_dir,

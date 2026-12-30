@@ -79,6 +79,7 @@ class AbbreviatedModel(nn.Module):
 
                 self.depth = depth
                 self.position_ids = torch.tensor([[i for i in range(tokenized_length)]])
+                self.tokenized_length = tokenized_length
 
         def forward(self, input_ids: torch.Tensor, **attention_mask: torch.Tensor):
                 # 'input_ids' is actually a float tensor, post-wte transformation

@@ -145,15 +145,19 @@ if __name__ == '__main__':
 	datasets.config.IN_MEMORY_MAX_SIZE = 10 * 1024**3
 	
 	similar_data = False
-	mutate_data = False
+	mutate_data = True
 
-	train_dataset = load_from_disk(train_path).take(100000).map(half_data, batched=False, num_proc=16).map(embed_data, batched=True, batch_size=256) # 1000000
-	test_dataset = load_from_disk(test_path).take(5000).map(half_data, batched=False, num_proc=16).map(embed_data, batched=True, batch_size=256)
+	train_dataset = load_from_disk(train_path).take(1000000).map(half_data, batched=False, num_proc=16)#.map(embed_data, batched=True, batch_size=256) # 1000000
+	test_dataset = load_from_disk(test_path).take(50000).map(half_data, batched=False, num_proc=16)#.map(embed_data, batched=True, batch_size=256)
 
-	train_dataset = train_dataset.cast_column("embeddings", Sequence(Value("float32"), length=512))	
-	train_dataset = train_dataset.with_format("torch", columns=["embeddings", "input_ids"], output_all_columns=False)
-	test_dataset = test_dataset.cast_column("embeddings", Sequence(Value("float32"), length=512))	
-	test_dataset = test_dataset.with_format("torch", columns=["embeddings", "input_ids"], output_all_columns=False)
+	columns = ["input_ids"]
+	if "embeddings" in train_dataset[0]:
+		train_dataset = train_dataset.cast_column("embeddings", Sequence(Value("float32"), length=512))
+		test_dataset = test_dataset.cast_column("embeddings", Sequence(Value("float32"), length=512))
+		columns.append("embeddings")
+	
+	train_dataset = train_dataset.with_format("torch", columns=columns, output_all_columns=False)
+	test_dataset = test_dataset.with_format("torch", columns=columns, output_all_columns=False)
 
 	if similar_data:
 		train_dataset.add_faiss_index(column="embeddings", metric_type=faiss.METRIC_INNER_PRODUCT, string_factory="HNSW32")
@@ -167,8 +171,8 @@ if __name__ == '__main__':
 		embed_comparison=embed_comparison, 
 		padding_side='left', 
 		pad_token_id=tokenizer.pad_token_id, 
-		freeze_encoder=False, 
-		train_embedder=True, 
+		freeze_encoder=True, 
+		train_embedder=False, 
 		similar_data=similar_data,
 		mutate_data=mutate_data,
 		train_dataset=train_dataset
@@ -187,7 +191,7 @@ if __name__ == '__main__':
 		n_devices = torch.cuda.device_count()
 
 	# descriptive name for output
-	output_dir = f'{checkpoint_root}/fineweb_pretrainedclm_alltrainable_{ngram}gram_decoder_e{embed_comparison}\
+	output_dir = f'{checkpoint_root}/fineweb_pretrainedclm_permutation_{ngram}gram_decoder_e{embed_comparison}\
 _{decoder_dim}\
 _n{decoder_layers}\
 _c{tokenized_length}_b{batch_size}x{n_devices}x{grad_accum_steps}'
